@@ -4,9 +4,9 @@ package core
 //
 // THE BUG THIS FIXES, observed on a live panel with three zones configured:
 //
-//	1.airent.dev   UDP_HOST = "192.248.191.104"  UDP_PORT = 53   <- running
-//	2.airent.dev   UDP_HOST = "192.248.191.104"  UDP_PORT = 53   <- dead
-//	3.airent.dev   UDP_HOST = "192.248.191.104"  UDP_PORT = 53   <- dead
+//	1.example.com   UDP_HOST = "203.0.113.10"  UDP_PORT = 53   <- running
+//	2.example.com   UDP_HOST = "203.0.113.10"  UDP_PORT = 53   <- dead
+//	3.example.com   UDP_HOST = "203.0.113.10"  UDP_PORT = 53   <- dead
 //
 // Every upstream zone defaults to UDP_PORT 53 (upstream.DefaultUDPPort). The
 // first to start binds it; the rest fail waitPortFree and are reported as

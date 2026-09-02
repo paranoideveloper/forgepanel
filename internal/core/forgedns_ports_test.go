@@ -25,7 +25,7 @@ func specs(zones ...string) []upstream.Spec {
 
 func TestThreeZonesEachGetTheirOwnPort(t *testing.T) {
 	// The live case, by name.
-	in := specs("1.airent.dev", "2.airent.dev", "3.airent.dev")
+	in := specs("1.example.com", "2.example.com", "3.example.com")
 	notes := allocatePrivatePorts(in)
 
 	seen := map[int]string{}

@@ -1,6 +1,6 @@
 # ForgePanel UI Audit — every specified surface, honestly graded
 
-Graded against the running panel on a real server (172.104.159.120), driven in a
+Graded against the running panel on a real server (203.0.113.16), driven in a
 real headless Chromium against the **built, `go:embed`'d binary** — not a dev
 server, not a mocked API. Legend: **BUILT** = works end-to-end in the browser;
 **PARTIAL** = present but incomplete; **MISSING** = not reachable in the UI.

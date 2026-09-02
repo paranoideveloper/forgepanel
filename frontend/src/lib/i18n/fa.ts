@@ -726,7 +726,7 @@ export const fa: Record<string, string> = {
 	'setupwizard.created_inbounds_reality_key': '✅ {count} ورودی ساخته شد · کلید REALITY',
 	'setupwizard.creating': 'در حال ساخت…',
 	'setupwizard.direct': ' · مستقیم',
-	'setupwizard.domain_for_the_cdn_configs_e': 'دامنه برای پیکربندی‌های CDN (برای نمونه anonymous.observer)',
+	'setupwizard.domain_for_the_cdn_configs_e': 'دامنه برای پیکربندی‌های CDN (برای نمونه example.org)',
 	'setupwizard.domain_saved_https_acme_enabled': 'دامنه ذخیره شد — HTTPS/ACME فعال شد',
 	'setupwizard.done_start_over': 'انجام شد — از نو',
 	'setupwizard.enter_a_domain_or_skip_to': 'یک دامنه وارد کنید، یا برای استفاده از IP رد شوید',

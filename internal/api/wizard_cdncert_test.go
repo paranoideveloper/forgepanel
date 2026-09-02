@@ -19,7 +19,7 @@ import (
 // zone rejects.
 //
 // Verified on a live panel: after registering the host and issuing, the origin
-// presented "CN = edge-b7d067ef.airent.dev, issuer Let's Encrypt" and all three
+// presented "CN = edge-1a2b3c4d.example.com, issuer Let's Encrypt" and all three
 // inbounds went from 526 to reaching the origin — then carried real traffic at
 // 3.6 MB/s through Cloudflare.
 

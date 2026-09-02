@@ -14,7 +14,7 @@ import (
 func TestFancyFront_XHTTPRealityURI(t *testing.T) {
 	n := &model.Node{
 		Protocol:  model.ProtoVLESS,
-		Address:   "141.227.149.145",
+		Address:   "203.0.113.13",
 		Port:      8443,
 		UUID:      "11111111-2222-3333-4444-555555555555",
 		Transport: model.Transport{Network: model.NetXHTTP, Path: "/aux"},
@@ -54,7 +54,7 @@ func TestFancyFront_XHTTPRealityURI(t *testing.T) {
 		}
 	}
 	// The real address must survive so the client still reaches the server.
-	if !strings.Contains(uri, "@141.227.149.145:8443") {
+	if !strings.Contains(uri, "@203.0.113.13:8443") {
 		t.Errorf("real dial address lost:\n%s", uri)
 	}
 	// The fancy remark rides in the fragment (url-encoded).
@@ -68,7 +68,7 @@ func TestFancyFront_XHTTPRealityURI(t *testing.T) {
 func TestFancyFront_VMessCDNHostOnly(t *testing.T) {
 	n := &model.Node{
 		Protocol:  model.ProtoVMess,
-		Address:   "s3.anonymous.observer",
+		Address:   "s3.example.org",
 		Port:      2053,
 		UUID:      "11111111-2222-3333-4444-555555555555",
 		Transport: model.Transport{Network: model.NetWS, Path: "/vm"},

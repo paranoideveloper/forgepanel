@@ -29,7 +29,7 @@ Running 5 tests using 1 worker
   5 passed (25.9s)
 ```
 
-## Against the real deployed server (172.104.159.120), fresh install
+## Against the real deployed server (203.0.113.16), fresh install
 
 A separate headless-Chromium run against the binary deployed on the live server,
 over HTTPS, starting from a wiped data directory:
@@ -54,7 +54,7 @@ Protocol dropdown, verbatim, as read from the running `<select>`:
 A created VLESS+REALITY inbound's live preview (Client Link tab), verbatim:
 
 ```
-vless://98fd3d1e-2f7e-4509-a8f3-7c5750cfa5a2@172.104.159.120:31001?flow=xtls-rprx-vision
+vless://98fd3d1e-2f7e-4509-a8f3-7c5750cfa5a2@203.0.113.16:31001?flow=xtls-rprx-vision
   &fp=chrome&pbk=YFhB8WkVhxk_0vQZdAxyNikAssAyV0Kv8AIUgFFPvFA&security=reality
   &sid=a713d57271c787b1&sni=www.cloudflare.com&type=tcp#acc-vless
 ```

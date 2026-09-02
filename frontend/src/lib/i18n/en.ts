@@ -733,7 +733,7 @@ export const en: Record<string, string> = {
 	'setupwizard.created_inbounds_reality_key': '✅ Created {count} inbounds · REALITY key',
 	'setupwizard.creating': 'Creating…',
 	'setupwizard.direct': ' · direct',
-	'setupwizard.domain_for_the_cdn_configs_e': 'domain for the CDN configs (e.g. anonymous.observer)',
+	'setupwizard.domain_for_the_cdn_configs_e': 'domain for the CDN configs (e.g. example.org)',
 	'setupwizard.domain_saved_https_acme_enabled': 'Domain saved — HTTPS/ACME enabled',
 	'setupwizard.done_start_over': 'Done — start over',
 	'setupwizard.enter_a_domain_or_skip_to': 'Enter a domain, or Skip to use the IP',

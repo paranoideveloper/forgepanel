@@ -79,7 +79,7 @@ collides with the panel (2053), SSH (22) or the xray control port.
 
 1. Enter the **domain** you want the CDN configs to front behind (it must be a
    zone on the Cloudflare account whose token you paste — e.g.
-   `anonymous.observer`). REALITY works even with no domain.
+   `example.org`). REALITY works even with no domain.
 2. Paste a **Cloudflare API token** with **Zone → DNS → Edit** on that zone
    (create one at <https://dash.cloudflare.com/profile/api-tokens>). Optional but
    recommended — with it, the DNS record and edge TLS are automatic.

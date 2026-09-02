@@ -5,7 +5,7 @@ import "testing"
 func TestApplyFrontSNI_realityXHTTP(t *testing.T) {
 	n := &Node{
 		Protocol:  ProtoVLESS,
-		Address:   "141.227.149.145",
+		Address:   "203.0.113.13",
 		Port:      8443,
 		Transport: Transport{Network: NetXHTTP},
 		Security:  Security{Type: SecReality, ServerName: "www.datadoghq.com"},
@@ -17,7 +17,7 @@ func TestApplyFrontSNI_realityXHTTP(t *testing.T) {
 	if n.Transport.Host != "nobat.com" {
 		t.Fatalf("Host header not fronted: got %q", n.Transport.Host)
 	}
-	if n.Address != "141.227.149.145" {
+	if n.Address != "203.0.113.13" {
 		t.Fatalf("real dial address must not change: got %q", n.Address)
 	}
 }
@@ -25,7 +25,7 @@ func TestApplyFrontSNI_realityXHTTP(t *testing.T) {
 func TestApplyFrontCDN_plaintextVMessWS(t *testing.T) {
 	n := &Node{
 		Protocol:  ProtoVMess,
-		Address:   "s3.anonymous.observer",
+		Address:   "s3.example.org",
 		Port:      2053,
 		Transport: Transport{Network: NetWS, Path: "/vm"},
 		Security:  Security{Type: SecNone},
@@ -37,7 +37,7 @@ func TestApplyFrontCDN_plaintextVMessWS(t *testing.T) {
 	if n.Security.Type != SecNone || n.Security.ServerName != "" {
 		t.Fatalf("CDN mode must not add TLS/SNI: type=%v sni=%q", n.Security.Type, n.Security.ServerName)
 	}
-	if n.Address != "s3.anonymous.observer" {
+	if n.Address != "s3.example.org" {
 		t.Fatalf("real dial address must not change: got %q", n.Address)
 	}
 }

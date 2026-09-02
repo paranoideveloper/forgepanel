@@ -84,8 +84,8 @@ type presetPlan struct {
 
 // presetWizardCtx carries the shared state every plan reads.
 type presetWizardCtx struct {
-	domain   string         // e.g. anonymous.observer
-	cdnHost  string         // e.g. edge-<rand>.anonymous.observer (proxied)
+	domain   string         // e.g. example.org
+	cdnHost  string         // e.g. edge-<rand>.example.org (proxied)
 	serverIP string         // the box's public IPv4
 	reality  *model.Reality // ONE keypair shared by every REALITY inbound
 }

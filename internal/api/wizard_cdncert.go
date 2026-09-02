@@ -5,9 +5,9 @@ package api
 // THE FAILURE THIS FIXES, measured on a live panel whose three CDN inbounds all
 // answered the same way through Cloudflare:
 //
-//	edge-b7d067ef.airent.dev:2096  status=526  Cloudflare rejected the origin's certificate
-//	edge-b7d067ef.airent.dev:2087  status=526
-//	edge-b7d067ef.airent.dev:2083  status=526
+//	edge-1a2b3c4d.example.com:2096  status=526  Cloudflare rejected the origin's certificate
+//	edge-1a2b3c4d.example.com:2087  status=526
+//	edge-1a2b3c4d.example.com:2083  status=526
 //
 // The stored inbounds were correct — bind 0.0.0.0, advertise the CDN hostname,
 // right path and SNI — and the ports were listening. What the origin presented

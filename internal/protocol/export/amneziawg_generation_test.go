@@ -9,7 +9,7 @@ import (
 
 func awgGenNode(gen string) *model.Node {
 	n := &model.Node{
-		Protocol: model.ProtoAmneziaWG, Address: "51.91.79.136", Port: 51851,
+		Protocol: model.ProtoAmneziaWG, Address: "203.0.113.14", Port: 51851,
 		AmneziaWG: &model.AmneziaWGOptions{
 			Generation: gen,
 			WireGuardOptions: model.WireGuardOptions{
@@ -48,7 +48,7 @@ func TestAWGGenerationEmitsOnlyItsOwnKeys(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.gen, func(t *testing.T) {
-			conf, err := AmneziaWGConf(awgGenNode(tc.gen), "51.91.79.136")
+			conf, err := AmneziaWGConf(awgGenNode(tc.gen), "203.0.113.14")
 			if err != nil {
 				t.Fatalf("AmneziaWGConf: %v", err)
 			}
@@ -76,11 +76,11 @@ func concat(ss ...[]string) []string {
 }
 
 // TestAWG31MatchesAMeasuredWorkingServer pins the emitted 3.1 conf against one
-// verified against a real AmneziaWG 3.1 kernel module (s7, 51.91.79.136:51851 —
+// verified against a real AmneziaWG 3.1 kernel module (s7, 203.0.113.14:51851 —
 // 3.1 client handshake OK, 4/4 ping, 33.6 MB/s; a 1.5-style client got no
 // handshake at all).
 func TestAWG31MatchesAMeasuredWorkingServer(t *testing.T) {
-	conf, err := AmneziaWGConf(awgGenNode(model.AWG31), "51.91.79.136")
+	conf, err := AmneziaWGConf(awgGenNode(model.AWG31), "203.0.113.14")
 	if err != nil {
 		t.Fatal(err)
 	}

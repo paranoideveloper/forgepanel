@@ -17,7 +17,7 @@ func TestFancyWizard_FrontsAndRenamesSubscription(t *testing.T) {
 	s := dbServerT(t)
 
 	spec := &model.Node{
-		Protocol: model.ProtoVLESS, Port: 8443, Remark: "s7", Address: "141.227.149.145",
+		Protocol: model.ProtoVLESS, Port: 8443, Remark: "s7", Address: "203.0.113.13",
 		UUID:      "11111111-1111-1111-1111-111111111111",
 		Transport: model.Transport{Network: model.NetWS, Path: "/aux"},
 		Security:  model.Security{Type: model.SecTLS, ServerName: "real-cert.example"},
@@ -62,7 +62,7 @@ func TestFancyWizard_FrontsAndRenamesSubscription(t *testing.T) {
 		t.Fatalf("real cert SNI leaked instead of the camouflage domain:\n%s", body)
 	}
 	// Real dial address preserved so the client still reaches the server.
-	if !strings.Contains(body, "@141.227.149.145:8443") {
+	if !strings.Contains(body, "@203.0.113.13:8443") {
 		t.Fatalf("real dial address lost:\n%s", body)
 	}
 	// Renamed with the fancy theme (the styled brand + the node name s7).
