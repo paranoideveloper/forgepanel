@@ -12,10 +12,10 @@ func TestStore_RoundTripAndEncryption(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	// A new requester becomes pending; the owner is auto-approved.
-	if out, _ := s.EnsureRequest(222, "meti", "Meti"); out != RequestNew {
+	if out, _ := s.EnsureRequest(222, "bob", "Bob"); out != RequestNew {
 		t.Fatalf("first request outcome = %v", out)
 	}
-	if out, _ := s.EnsureRequest(222, "meti", "Meti"); out != RequestPending {
+	if out, _ := s.EnsureRequest(222, "bob", "Bob"); out != RequestPending {
 		t.Fatalf("second request outcome = %v", out)
 	}
 	if !s.IsApproved(111) {
@@ -42,7 +42,7 @@ func TestStore_RoundTripAndEncryption(t *testing.T) {
 	if len(blob) == 0 {
 		t.Fatal("state file is empty")
 	}
-	if containsBytes(blob, "cf-secret-token") || containsBytes(blob, "meti") {
+	if containsBytes(blob, "cf-secret-token") || containsBytes(blob, "bob") {
 		t.Fatal("state file leaks plaintext — encryption is not applied")
 	}
 
@@ -66,7 +66,7 @@ func TestStore_RoundTripAndEncryption(t *testing.T) {
 func TestStore_OwnerCanStoreCredsWithoutApprovalFlow(t *testing.T) {
 	// Regression: the owner is auto-approved but never goes through Decide, so a
 	// user row must still exist for them — otherwise /cf fails with "unknown user".
-	const owner = int64(35893989)
+	const owner = int64(100200300)
 	s, err := Open(t.TempDir(), owner)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

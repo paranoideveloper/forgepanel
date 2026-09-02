@@ -24,7 +24,7 @@ import (
 	"github.com/forgepanel/forgepanel/internal/protocol/render"
 )
 
-// TestFullMatrixConnectivity is the definitive proof the user asked for: it
+// TestFullMatrixConnectivity is the definitive proof of connectivity: it
 // launches the aggregate engine with EVERY protocol variant as a real inbound,
 // then for EACH inbound spins up a matching client and pushes real HTTP traffic
 // through it (client -> inbound -> freedom -> local origin), asserting the bytes

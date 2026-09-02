@@ -116,7 +116,7 @@ describe('tr', () => {
 		expect(tr('__t2__')).toBe('Delete {name}?');
 		expect(tr('__t2__', {})).toBe('Delete {name}?');
 		expect(tr('__t2__', { name: undefined })).toBe('Delete ?');
-		expect(tr('__t2__', { name: 'ali' })).toBe('Delete ali?');
+		expect(tr('__t2__', { name: 'sam' })).toBe('Delete sam?');
 		delete catalogs.en['__t2__'];
 	});
 });

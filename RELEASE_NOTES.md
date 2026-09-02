@@ -141,7 +141,7 @@ changelog line, because in each case the *diagnosis* is the useful part.
 
 ## REALITY was never broken — the dest was
 
-Reported as "all REALITY configs are not working". Reproduced live, xray 26.3.27
+Reported as REALITY configs not connecting. Reproduced live, xray 26.3.27
 at both ends, using the panel's own renderers. With `dest=www.microsoft.com` the
 server logs:
 

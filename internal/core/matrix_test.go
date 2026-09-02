@@ -87,7 +87,7 @@ func fullMatrix(t *testing.T) []*model.Node {
 	}
 }
 
-// TestFullMatrixValidates is the exhaustive gate the user asked for: build every
+// TestFullMatrixValidates is the exhaustive gate: build every
 // distinct panel-creatable inbound variant, aggregate them, and run the REAL
 // `xray -test` and `sing-box check` — so a config a core would reject can never
 // reach the panel. Downloads the pinned cores; skipped in -short mode.
