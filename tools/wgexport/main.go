@@ -41,8 +41,8 @@ func main() {
 	}
 	fmt.Print(conf)
 
-	// Also show what the URI exporter does with it, which is the thing Rasoul
-	// says is useless for this protocol family.
+	// Also show what the URI exporter does with it, which is the form reported
+	// as useless for this protocol family.
 	if u, uerr := export.URI(&n); uerr == nil {
 		fmt.Printf("\n--- export.URI() for comparison ---\n%s\n", u)
 	} else {

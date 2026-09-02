@@ -146,9 +146,8 @@ subscription landing page, clean-IP surfacing, Telegram control.
 
 ## v1.6.0 — Self-provisioning + routing presets (BPB/Nova parity, batch 1)
 
-Rasoul wants ForgePanel to have every option BPB-Worker-Panel / Nova-Proxy have
-(see memory reference_forgepanel_feature_parity) and the install to "do all the
-work". Batch 1:
+The goal is feature parity with BPB-Worker-Panel / Nova-Proxy, with the install
+doing all the work. Batch 1:
 - **Installer opens the firewall** (`open_firewall` in install.sh): panel port +
   80/443/53 across ufw/firewalld/iptables, best-effort, after health check.
 - **Dynamic `:80` ACME helper** (`Server.StartACMEHelper`/`StopACMEHelper`): TLS
