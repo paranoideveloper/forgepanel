@@ -2,13 +2,12 @@
  * The panel's client script, returned as a string and inlined by `ui.ts`.
  *
  * It is a string rather than a bundled module because a Worker serves no static
- * assets: the whole panel is one document. Keeping it in its own file keeps the
- * shell readable and keeps this under the size where nobody reads it either.
+ * assets: the whole panel is one document.
  *
- * The form is GENERATED from the `GROUPS` table serialised into the page, so
- * there is one renderer per control kind instead of sixty hand-written blocks
- * and sixty matching bind/read calls — which is where a form this size normally
- * rots, one silently unsaved field at a time.
+ * The form is GENERATED from the `GROUPS` table serialised into the page. Two
+ * views share that table: Simple shows only the fields marked `simple` on one
+ * page, Advanced shows every group. Switching re-renders the panes and rebinds,
+ * so a field exists once at a time and there is no duplicate-id binding.
  */
 export function panelScript(): string {
   return String.raw`
@@ -17,6 +16,7 @@ const $ = (id) => document.getElementById(id);
 let CFG = {};        // last loaded config
 let DRAFT = {};      // edits not yet saved
 let STATUS = {};
+let SIMPLE = true;   // start a beginner in the short view
 
 /* ---------- helpers ---------- */
 let toastTimer;
@@ -30,7 +30,7 @@ function toast(msg, bad) {
 }
 async function api(path, opts) {
   const res = await fetch(BASE + '/api' + path, { credentials: 'same-origin', ...opts });
-  const data = await res.json().catch(() => ({ success: false, message: 'bad response' }));
+  const data = await res.json().catch(() => ({ success: false, message: 'پاسخ نامعتبر' }));
   if (!data.success) throw new Error(data.message || ('HTTP ' + res.status));
   return data.body;
 }
@@ -38,7 +38,6 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) =>
     ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }
-// Dotted get/set, so a field's path is the only thing that binds it.
 function dget(obj, path) {
   return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
 }
@@ -49,6 +48,8 @@ function dset(obj, path, val) {
   for (const p of parts) { if (cur[p] == null || typeof cur[p] !== 'object') cur[p] = {}; cur = cur[p]; }
   cur[last] = val;
 }
+function fieldsFlat() { return GROUPS.flatMap((g) => g.fields); }
+function simpleFields() { return fieldsFlat().filter((f) => f.simple); }
 
 /* ---------- rendering ---------- */
 function controlHTML(f) {
@@ -56,9 +57,10 @@ function controlHTML(f) {
   const help = f.help ? '<div class="help">' + esc(f.help) + '</div>' : '';
   const wide = (f.kind === 'lines' || f.kind === 'csv') ? ' wide' : '';
   const caution = f.caution ? ' caution' : '';
+  const smp = f.simple ? ' simple' : '';
 
   if (f.kind === 'bool') {
-    return '<div class="f' + caution + '" data-path="' + f.path + '" data-label="' + esc(f.label) + '">' +
+    return '<div class="f' + caution + smp + '" data-path="' + f.path + '" data-label="' + esc(f.label) + '">' +
       '<label class="sw"><input type="checkbox" id="' + id + '"><span class="track"></span>' +
       '<span class="txt">' + esc(f.label) + '</span></label>' + help + '</div>';
   }
@@ -77,68 +79,100 @@ function controlHTML(f) {
     ctl = '<input type="' + t + '" id="' + id + '" placeholder="' + esc(f.placeholder || '') + '"' +
       (f.kind === 'password' ? ' autocomplete="off"' : '') + '>';
   }
-  return '<div class="f' + wide + caution + '" data-path="' + f.path + '" data-label="' + esc(f.label) + '">' +
+  return '<div class="f' + wide + caution + smp + '" data-path="' + f.path + '" data-label="' + esc(f.label) + '">' +
     '<label for="' + id + '">' + esc(f.label) + '</label>' + ctl + help + '</div>';
 }
 
-function renderPanes() {
-  const parts = [];
-
-  parts.push('<section data-pane="overview"><h2>Overview</h2>' +
-    '<p class="blurb">What this Worker is serving right now.</p>' +
-    '<div class="grid">' +
-      '<div class="f"><label>Import page — send this to family</label>' +
-        '<input type="text" id="shareLanding" readonly onclick="this.select()"></div>' +
-      '<div class="f"><label>Subscription URL</label>' +
-        '<input type="text" id="shareSub" readonly onclick="this.select()"></div>' +
-    '</div>' +
-    '<p class="blurb" style="margin-top:.7rem">DPI fallbacks, for when every proxy IP is blocked: ' +
-      '<a id="shareServerless" target="_blank">serverless</a> · ' +
-      '<a id="shareSmart" target="_blank">smart-fragment</a></p>' +
-    '<div class="stats" id="stats"></div>' +
-    '<details style="margin-top:.9rem"><summary class="blurb" style="cursor:pointer">Raw status</summary>' +
-      '<pre id="endpoints" style="margin-top:.5rem">loading…</pre></details>' +
-    '<div class="actions"><button class="btn ghost" id="refreshStatus">Refresh</button>' +
-      '<button class="btn danger" id="rotate">Regenerate secure path</button></div></section>');
-
-  for (const g of GROUPS) {
-    parts.push('<section data-pane="' + g.id + '"><h2>' + esc(g.title) + '</h2>' +
-      (g.blurb ? '<p class="blurb">' + esc(g.blurb) + '</p>' : '') +
-      '<div class="grid">' + g.fields.map(controlHTML).join('') + '</div></section>');
+function renderNav() {
+  const items = [{ id: 'overview', t: 'نمای کلی' }];
+  if (SIMPLE) {
+    items.push({ id: 'essentials', t: 'تنظیمات' });
+  } else {
+    for (const g of GROUPS) items.push({ id: g.id, t: g.title });
+    items.push({ id: 'tools', t: 'ابزارها' });
+    items.push({ id: 'expert', t: 'حرفه‌ای' });
   }
+  $('nav').innerHTML = items
+    .map((it, i) => '<button class="navitem' + (i === 0 ? ' on' : '') + '" data-go="' + it.id + '">' + esc(it.t) + '</button>')
+    .join('');
+  document.querySelectorAll('#nav .navitem').forEach((b) => { b.onclick = () => showPane(b.dataset.go); });
+}
 
-  parts.push('<section data-pane="tools"><h2>Tools</h2>' +
-    '<p class="blurb">Actions that run on the edge rather than changing configuration.</p>' +
-    '<div class="f"><label for="probe">Probe a clean-IP candidate (host or host:port)</label>' +
+function overviewPane() {
+  return '<section data-pane="overview"><h2>نمای کلی</h2>' +
+    '<p class="blurb">چیزی که این Worker همین حالا سرو می‌کند.</p>' +
+    '<div class="grid">' +
+      '<div class="f wide"><label>لینک اشتراک — برای خانواده بفرست</label>' +
+        '<input type="text" id="shareSub" readonly onclick="this.select()"></div>' +
+      '<div class="f wide"><label>صفحه نصب با QR</label>' +
+        '<input type="text" id="shareLanding" readonly onclick="this.select()"></div>' +
+    '</div>' +
+    '<p class="blurb" style="margin-top:.7rem">اگر فیلترینگ خیلی شدید بود: ' +
+      '<a id="shareServerless" target="_blank">سرورلس</a> · ' +
+      '<a id="shareSmart" target="_blank">اسمارت‌فرگمنت</a></p>' +
+    '<div class="stats" id="stats"></div>' +
+    '<div class="actions"><button class="btn ghost" id="refreshStatus">تازه‌سازی وضعیت</button>' +
+      '<button class="btn ghost" id="doRefreshClean">تازه‌سازی آی‌پی تمیز</button>' +
+      (SIMPLE ? '' :
+        '<button class="btn danger" id="rotate">ساخت دوباره‌ی مسیر امن</button>') +
+    '</div>' +
+    (SIMPLE ? '' :
+      '<details style="margin-top:.9rem"><summary class="blurb" style="cursor:pointer">وضعیت خام</summary>' +
+        '<pre id="endpoints" style="margin-top:.5rem">در حال بارگذاری…</pre></details>') +
+    '</section>';
+}
+
+function essentialsPane() {
+  return '<section data-pane="essentials"><h2>تنظیمات ضروری</h2>' +
+    '<p class="blurb">مهم‌ترین تنظیمات — برای شروع همین‌ها کافی است. برای همه‌چیز «پیشرفته» را بزن.</p>' +
+    '<div class="grid">' + simpleFields().map(controlHTML).join('') + '</div></section>';
+}
+
+function toolsPane() {
+  return '<section data-pane="tools"><h2>ابزارها</h2>' +
+    '<p class="blurb">کارهایی که روی لبه اجرا می‌شوند، نه تغییر تنظیمات.</p>' +
+    '<div class="f"><label for="probe">تست یک آی‌پی تمیز (host یا host:port)</label>' +
       '<input type="text" id="probe" placeholder="cf.090227.xyz"></div>' +
-    '<div class="actions"><button class="btn" id="doProbe">Probe</button>' +
-      '<button class="btn ghost" id="doRefreshClean">Refresh clean IPs</button>' +
-      '<button class="btn ghost" id="doRefreshExt">Refresh external subs</button>' +
-      '<button class="btn ghost" id="doScan">Scan WARP endpoints</button>' +
-      '<button class="btn ghost" id="checkUpdate">Check for updates</button></div>' +
+    '<div class="actions"><button class="btn" id="doProbe">تست</button>' +
+      '<button class="btn ghost" id="doRefreshClean2">تازه‌سازی آی‌پی تمیز</button>' +
+      '<button class="btn ghost" id="doRefreshExt">تازه‌سازی ساب خارجی</button>' +
+      '<button class="btn ghost" id="doScan">اسکن اندپوینت WARP</button>' +
+      '<button class="btn ghost" id="checkUpdate">بررسی به‌روزرسانی</button></div>' +
     '<pre id="toolOut" hidden></pre>' +
-    '<h2 style="margin-top:1.4rem">WARP accounts</h2>' +
-    '<p class="blurb">A Worker <b>cannot register WARP itself</b> — the edge refuses its own request to ' +
-      "Cloudflare's WARP API — so registration happens off the edge. ForgePanel does this for you " +
-      '(Deploy → WARP + Amnezia); standalone, register with <code>wgcf</code> and paste the accounts here.</p>' +
-    '<div class="f wide"><label for="warpAccts">Accounts JSON — [{privateKey, publicKey, warpIPv6, reserved}]</label>' +
+    '<h2 style="margin-top:1.4rem">حساب‌های WARP</h2>' +
+    '<p class="blurb">یک Worker <b>نمی‌تواند خودش WARP ثبت کند</b> — لبه درخواست خودش به WARP را رد می‌کند — پس ثبت بیرون از لبه انجام می‌شود. ' +
+      'ربات ForgeEdge این کار را برایت می‌کند (دکمه 🛡 WARP)؛ به‌صورت دستی با <code>wgcf</code> ثبت کن و اینجا بچسبان.</p>' +
+    '<div class="f wide"><label for="warpAccts">JSON حساب‌ها — [{privateKey, publicKey, warpIPv6, reserved}]</label>' +
       '<textarea id="warpAccts" spellcheck="false"></textarea></div>' +
-    '<div class="actions"><button class="btn" id="storeWarp">Store accounts</button></div>' +
-    '<pre id="deployOut" style="margin-top:1rem">loading…</pre></section>');
+    '<div class="actions"><button class="btn" id="storeWarp">ذخیره حساب‌ها</button></div>' +
+    '<pre id="deployOut" style="margin-top:1rem">در حال بارگذاری…</pre></section>';
+}
 
-  parts.push('<section data-pane="expert"><h2>Expert</h2>' +
-    '<p class="blurb">The raw configuration. Everything above edits this same object; anything without a ' +
-      'control yet (UDP noise packets) is edited here. Saving from this tab replaces the whole config.</p>' +
-    '<div class="f wide"><textarea id="cfg" spellcheck="false" style="min-height:24rem"></textarea></div>' +
-    '<div class="actions"><button class="btn" id="saveRaw">Save raw JSON</button>' +
-      '<button class="btn ghost" id="reloadCfg">Reload</button></div></section>');
+function expertPane() {
+  return '<section data-pane="expert"><h2>حرفه‌ای</h2>' +
+    '<p class="blurb">تنظیمات خام. همه‌ی کنترل‌های بالا همین شیء را ویرایش می‌کنند؛ ذخیره از این تب کل کانفیگ را جایگزین می‌کند.</p>' +
+    '<div class="f wide"><textarea id="cfg" spellcheck="false" style="min-height:24rem;direction:ltr;text-align:left"></textarea></div>' +
+    '<div class="actions"><button class="btn" id="saveRaw">ذخیره JSON خام</button>' +
+      '<button class="btn ghost" id="reloadCfg">بارگذاری مجدد</button></div></section>';
+}
 
+function renderPanes() {
+  const parts = [overviewPane()];
+  if (SIMPLE) {
+    parts.push(essentialsPane());
+  } else {
+    for (const g of GROUPS) {
+      parts.push('<section data-pane="' + g.id + '"><h2>' + esc(g.title) + '</h2>' +
+        (g.blurb ? '<p class="blurb">' + esc(g.blurb) + '</p>' : '') +
+        '<div class="grid">' + g.fields.map(controlHTML).join('') + '</div></section>');
+    }
+    parts.push(toolsPane());
+    parts.push(expertPane());
+  }
   $('panes').innerHTML = parts.join('');
 }
 
 /* ---------- binding ---------- */
-function fieldsFlat() { return GROUPS.flatMap((g) => g.fields); }
-
 function fillForm() {
   for (const f of fieldsFlat()) {
     const el = $('f_' + f.path.replace(/\./g, '_'));
@@ -149,7 +183,8 @@ function fillForm() {
     else if (f.kind === 'csv') el.value = Array.isArray(v) ? v.join(',') : (v == null ? '' : String(v));
     else el.value = v == null ? '' : String(v);
   }
-  $('cfg').value = JSON.stringify(DRAFT, null, 2);
+  const raw = $('cfg');
+  if (raw) raw.value = JSON.stringify(DRAFT, null, 2);
 }
 
 function readControl(f, el) {
@@ -158,8 +193,6 @@ function readControl(f, el) {
   if (f.kind === 'lines' || f.kind === 'csv') {
     const sep = f.kind === 'csv' ? ',' : '\n';
     const parts = el.value.split(sep).map((s) => s.trim()).filter(Boolean);
-    // A list that held numbers must go back as numbers: ports are compared
-    // numerically downstream, and ["443"] silently matches nothing.
     const orig = dget(CFG, f.path);
     if (Array.isArray(orig) && orig.length && typeof orig[0] === 'number') {
       return parts.map(Number).filter((n) => Number.isFinite(n));
@@ -182,9 +215,6 @@ function bindInputs() {
   }
 }
 
-// Compared by value, not by a dirty flag: typing a change and typing it back is
-// not an edit, and a counter that says "1 unsaved" for an unchanged form is a
-// counter nobody trusts twice.
 function changedPaths() {
   return fieldsFlat()
     .map((f) => f.path)
@@ -192,28 +222,19 @@ function changedPaths() {
 }
 function refreshSaveBar() {
   const n = changedPaths().length;
-  $('savecount').textContent = n === 1 ? '1 unsaved change' : n + ' unsaved changes';
+  $('savecount').textContent = n === 1 ? '۱ تغییر ذخیره‌نشده' : n + ' تغییر ذخیره‌نشده';
   $('savebar').classList.toggle('show', n > 0);
 }
 
-/* ---------- navigation, search, theme ---------- */
+/* ---------- navigation, search, theme, mode ---------- */
 function showPane(id) {
   document.querySelectorAll('[data-pane]').forEach((s) => { s.hidden = s.dataset.pane !== id; });
-  document.querySelectorAll('.navitem').forEach((b) => b.classList.toggle('on', b.dataset.go === id));
+  document.querySelectorAll('#nav .navitem').forEach((b) => b.classList.toggle('on', b.dataset.go === id));
   window.scrollTo({ top: 0 });
 }
-function wireNav() {
-  document.querySelectorAll('.navitem').forEach((b) => {
-    b.onclick = () => showPane(b.dataset.go);
-  });
-  showPane('overview');
-}
-
-// Search exists because sixty settings across twelve groups is more than anyone
-// remembers the location of. It jumps to the field and marks it.
 function wireSearch() {
   const box = $('search');
-  box.hidden = false;
+  box.hidden = SIMPLE; // search only helps in the long view
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     const q = box.value.trim().toLowerCase();
@@ -232,13 +253,11 @@ function wireSearch() {
         }
       }
     }
-    toast('No setting matches ' + q, true);
+    toast('تنظیمی با «' + q + '» پیدا نشد', true);
   });
 }
 function wireTheme() {
   const KEY = 'forgeedge.theme';
-  // Wrapped: a private window or a browser blocking site data throws on access,
-  // and a theme toggle must never be the reason the panel fails to load.
   let saved = null;
   try { saved = localStorage.getItem(KEY); } catch (_) {}
   if (saved) document.documentElement.dataset.theme = saved;
@@ -250,52 +269,77 @@ function wireTheme() {
     try { localStorage.setItem(KEY, next); } catch (_) {}
   };
 }
+function setMode(simple) {
+  SIMPLE = simple;
+  document.body.classList.toggle('simple', simple);
+  $('mSimple').classList.toggle('on', simple);
+  $('mAdv').classList.toggle('on', !simple);
+  $('search').hidden = simple;
+  renderNav();
+  renderPanes();
+  bindInputs();
+  wirePane();
+  fillForm();
+  renderStats();
+  applyStatusToDOM();
+  refreshSaveBar();
+  showPane('overview');
+  try { localStorage.setItem('forgeedge.mode', simple ? 'simple' : 'advanced'); } catch (_) {}
+}
+function wireMode() {
+  $('modebar').hidden = false;
+  $('mSimple').onclick = () => setMode(true);
+  $('mAdv').onclick = () => setMode(false);
+}
 
-/* ---------- load and save ---------- */
+/* ---------- status / stats ---------- */
 function tile(label, value, tone) {
   return '<div class="stat' + (tone ? ' ' + tone : '') + '">' +
     '<div class="k">' + esc(label) + '</div><div class="v">' + esc(value) + '</div></div>';
 }
-
-// The overview used to be a JSON dump. A dump is not a status: it makes the
-// reader do the work of finding the three facts that matter, every time.
 function renderStats() {
-  const on = (b) => (b ? 'on' : 'off');
+  const box = $('stats'); if (!box) return;
+  const on = (b) => (b ? 'روشن' : 'خاموش');
   const protos = Array.isArray(DRAFT.protocols) ? DRAFT.protocols.join(' + ') : '—';
   const ports = Array.isArray(DRAFT.ports) ? DRAFT.ports.length : 0;
   const clean = Array.isArray(DRAFT.cleanIPs) ? DRAFT.cleanIPs.length : 0;
   const ext = STATUS.externalSubs || {};
-  $('stats').innerHTML = [
-    tile('Protocols', protos || 'none', protos ? 'ok' : 'bad'),
-    tile('Ports advertised', String(ports), ports ? 'ok' : 'bad'),
-    tile('Clean IPs', String(clean), clean ? 'ok' : ''),
-    tile('Outbound', DRAFT.proxyIPMode === 'off' ? 'direct' : String(DRAFT.proxyIPMode || '—'),
+  box.innerHTML = [
+    tile('پروتکل‌ها', protos || '—', protos ? 'ok' : 'bad'),
+    tile('پورت‌های فعال', String(ports), ports ? 'ok' : 'bad'),
+    tile('آی‌پی تمیز', String(clean), clean ? 'ok' : ''),
+    tile('خروجی', DRAFT.proxyIPMode === 'off' ? 'مستقیم' : String(DRAFT.proxyIPMode || '—'),
       DRAFT.proxyIPMode === 'off' ? 'warn' : 'ok'),
-    tile('Backend mode', on(DRAFT.backend && DRAFT.backend.enabled)),
-    tile('Fragmentation', on(DRAFT.fragment && DRAFT.fragment.enabled)),
-    tile('External configs', ext.count == null ? '—' : ext.count + ' from ' + ext.sources),
-    tile('Limits', on(DRAFT.limits && DRAFT.limits.enabled)),
+    tile('حالت بک‌اند', on(DRAFT.backend && DRAFT.backend.enabled)),
+    tile('فرگمنت', on(DRAFT.fragment && DRAFT.fragment.enabled)),
+    tile('کانفیگ خارجی', ext.count == null ? '—' : ext.count + ' از ' + ext.sources),
+    tile('محدودیت‌ها', on(DRAFT.limits && DRAFT.limits.enabled)),
   ].join('');
 }
+// Push STATUS into whatever overview controls exist right now (re-render safe).
+function applyStatusToDOM() {
+  const set = (id, v) => { const el = $(id); if (el && v != null) el.value = v; };
+  set('shareLanding', STATUS.landingShared);
+  set('shareSub', STATUS.subShared);
+  const sl = $('shareServerless'); if (sl && STATUS.serverless) sl.href = STATUS.serverless;
+  const sm = $('shareSmart'); if (sm && STATUS.smartFragment) sm.href = STATUS.smartFragment;
+  const ep = $('endpoints'); if (ep) ep.textContent = JSON.stringify(STATUS, null, 2);
+  const dp = $('deployOut');
+  if (dp) dp.textContent = JSON.stringify(
+    STATUS.deployment || { note: 'هیچ توکن Cloudflare متصل نیست؛ خودمدیریتی غیرفعال است' }, null, 2);
+}
 
+/* ---------- load and save ---------- */
 async function loadAll() {
   STATUS = await api('/status');
-  $('endpoints').textContent = JSON.stringify(STATUS, null, 2);
-  if (STATUS.landingShared) $('shareLanding').value = STATUS.landingShared;
-  if (STATUS.subShared) $('shareSub').value = STATUS.subShared;
-  if (STATUS.serverless) $('shareServerless').href = STATUS.serverless;
-  if (STATUS.smartFragment) $('shareSmart').href = STATUS.smartFragment;
-  $('deployOut').textContent = JSON.stringify(
-    STATUS.deployment || { note: 'no Cloudflare credential bound; self-management disabled' }, null, 2);
   if (STATUS.version) $('verPill').textContent = 'v' + STATUS.version;
-
   CFG = await api('/config');
   DRAFT = JSON.parse(JSON.stringify(CFG));
   fillForm();
   renderStats();
+  applyStatusToDOM();
   refreshSaveBar();
 }
-
 async function saveConfig(obj) {
   await api('/config', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj),
@@ -306,69 +350,83 @@ async function saveConfig(obj) {
   refreshSaveBar();
 }
 
-function wireActions() {
+// Global controls live outside the panes, so they are wired once.
+function wireGlobal() {
   $('save').onclick = async () => {
-    try { await saveConfig(DRAFT); toast('Saved'); } catch (e) { toast(e.message, true); }
+    try { await saveConfig(DRAFT); toast('ذخیره شد'); } catch (e) { toast(e.message, true); }
   };
   $('discard').onclick = () => {
     DRAFT = JSON.parse(JSON.stringify(CFG));
-    fillForm(); refreshSaveBar(); toast('Changes discarded');
+    fillForm(); refreshSaveBar(); toast('تغییرات لغو شد');
   };
-  $('saveRaw').onclick = async () => {
-    try { await saveConfig(JSON.parse($('cfg').value)); toast('Saved'); }
-    catch (e) { toast(e.message, true); }
-  };
-  $('reloadCfg').onclick = () => loadAll().then(() => toast('Reloaded')).catch((e) => toast(e.message, true));
-  $('refreshStatus').onclick = () => loadAll().then(() => toast('Refreshed')).catch((e) => toast(e.message, true));
+  wireSearch(); wireTheme(); wireMode();
+}
 
-  $('rotate').onclick = async () => {
-    if (!confirm('Every existing panel and subscription URL stops working. Continue?')) return;
+// Pane controls are re-created on every render, so they are re-wired each time.
+function wirePane() {
+  const bind = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+  bind('refreshStatus', () => loadAll().then(() => toast('تازه شد')).catch((e) => toast(e.message, true)));
+  bind('reloadCfg', () => loadAll().then(() => toast('بارگذاری شد')).catch((e) => toast(e.message, true)));
+  bind('saveRaw', async () => {
+    try { await saveConfig(JSON.parse($('cfg').value)); toast('ذخیره شد'); }
+    catch (e) { toast(e.message, true); }
+  });
+  bind('rotate', async () => {
+    if (!confirm('همه‌ی لینک‌های پنل و اشتراک فعلی از کار می‌افتند. ادامه؟')) return;
     try {
       const body = await api('/rotate-path', { method: 'POST' });
-      alert('New panel URL:\n' + location.origin + '/' + body.securePath + '/panel');
+      alert('آدرس جدید پنل:\n' + location.origin + '/' + body.securePath + '/panel');
       location.href = '/' + body.securePath + '/panel';
     } catch (e) { toast(e.message, true); }
-  };
-
-  const out = (v) => { const p = $('toolOut'); p.hidden = false; p.textContent = JSON.stringify(v, null, 2); };
-  const tool = (id, fn, msg) => {
-    $(id).onclick = async () => {
-      try { out(await fn()); toast(msg); } catch (e) { toast(e.message, true); }
-    };
-  };
-  tool('doProbe', () => api('/clean-ip/probe?target=' + encodeURIComponent($('probe').value)), 'Probed');
-  tool('doRefreshClean', () => api('/clean-ip/refresh', { method: 'POST' }), 'Clean IPs refreshed');
-  tool('doRefreshExt', () => api('/external/refresh', { method: 'POST' }), 'External subs refreshed');
-  tool('doScan', () => api('/warp/scan'), 'Scanned');
-  tool('checkUpdate', () => api('/update-check'), 'Checked');
-  $('storeWarp').onclick = async () => {
+  });
+  const out = (v) => { const p = $('toolOut'); if (p) { p.hidden = false; p.textContent = JSON.stringify(v, null, 2); } };
+  const tool = (id, fn, msg) => bind(id, async () => {
+    try { out(await fn()); toast(msg); } catch (e) { toast(e.message, true); }
+  });
+  const refreshClean = () => api('/clean-ip/refresh', { method: 'POST' });
+  tool('doRefreshClean', refreshClean, 'آی‌پی تمیز تازه شد');
+  tool('doRefreshClean2', refreshClean, 'آی‌پی تمیز تازه شد');
+  tool('doProbe', () => api('/clean-ip/probe?target=' + encodeURIComponent($('probe').value)), 'تست شد');
+  tool('doRefreshExt', () => api('/external/refresh', { method: 'POST' }), 'ساب خارجی تازه شد');
+  tool('doScan', () => api('/warp/scan'), 'اسکن شد');
+  tool('checkUpdate', () => api('/update-check'), 'بررسی شد');
+  bind('storeWarp', async () => {
     try {
       await api('/warp/accounts', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: $('warpAccts').value,
       });
-      toast('WARP accounts stored');
+      toast('حساب‌های WARP ذخیره شد');
     } catch (e) { toast(e.message, true); }
-  };
+  });
 }
 
+/* ---------- login ---------- */
 $('doLogin').onclick = async () => {
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    // First run only: the deploy token proves the right to set the first password.
+    const tok = $('tok');
+    if (tok && tok.value) headers.Authorization = 'Bearer ' + tok.value.trim();
     await api('/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers,
       body: JSON.stringify({ password: $('pw').value }),
     });
     $('login').hidden = true;
     $('app').hidden = false;
-    renderPanes(); bindInputs(); wireNav(); wireSearch(); wireActions();
+    try { SIMPLE = localStorage.getItem('forgeedge.mode') !== 'advanced'; } catch (_) {}
+    document.body.classList.toggle('simple', SIMPLE);
+    wireGlobal();
+    $('mSimple').classList.toggle('on', SIMPLE);
+    $('mAdv').classList.toggle('on', !SIMPLE);
+    renderNav(); renderPanes(); bindInputs(); wirePane();
     await loadAll();
-    toast('Signed in');
+    showPane('overview');
+    toast('خوش آمدی');
   } catch (e) { toast(e.message, true); }
 };
 $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('doLogin').click(); });
 wireTheme();
 
-// Leaving with unsaved edits loses them silently otherwise; this form is large
-// enough that a mis-click costs real work.
 addEventListener('beforeunload', (e) => {
   if (changedPaths().length) { e.preventDefault(); e.returnValue = ''; }
 });

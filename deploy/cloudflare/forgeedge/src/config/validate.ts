@@ -34,8 +34,15 @@ export function validateConfig(cfg: EdgeConfig): string[] {
     }
   }
 
-  if (cfg.vlessUUID && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cfg.vlessUUID)) {
+  // Empty would be silently replaced with a fresh random UUID on the next load,
+  // cutting off every client that has the current one.
+  if (!cfg.vlessUUID) errors.push('vlessUUID is required');
+  else if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cfg.vlessUUID)) {
     errors.push('vlessUUID is not a valid UUID');
+  }
+  if (cfg.xhttp !== undefined && typeof cfg.xhttp !== 'boolean') errors.push('xhttp must be true or false');
+  if (cfg.subPattern !== undefined && !['off', 'only', 'both'].includes(cfg.subPattern)) {
+    errors.push('subPattern must be off, only or both');
   }
   if ((cfg.protocols ?? []).includes('trojan') && !cfg.trojanPassword) {
     errors.push('trojanPassword is required when trojan is advertised');
@@ -61,15 +68,23 @@ export function validateConfig(cfg: EdgeConfig): string[] {
   }
 
   if (cfg.backend?.enabled) {
-    if (!cfg.backend.url) {
-      errors.push('backend.enabled requires backend.url');
-    } else {
+    const pool = (cfg.backend.urls ?? []).length ? cfg.backend.urls : (cfg.backend.url ? [cfg.backend.url] : []);
+    if (!pool.length) {
+      errors.push('backend.enabled requires backend.url or backend.urls');
+    }
+    for (const raw of pool) {
       try {
-        const u = new URL(cfg.backend.url);
+        const u = new URL(raw);
         if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) {
-          errors.push('backend.url must be http(s):// or ws(s)://');
+          errors.push(`backend.url "${raw}" must be http(s):// or ws(s)://`);
         }
-      } catch { errors.push('backend.url is not a URL'); }
+      } catch { errors.push(`backend.url "${raw}" is not a URL`); }
+    }
+    if (cfg.backend.strategy && !['sticky', 'ordered'].includes(cfg.backend.strategy)) {
+      errors.push('backend.strategy must be "sticky" or "ordered"');
+    }
+    if (cfg.backend.timeoutMs !== undefined && (cfg.backend.timeoutMs < 500 || cfg.backend.timeoutMs > 15000)) {
+      errors.push('backend.timeoutMs must be between 500 and 15000');
     }
   }
 

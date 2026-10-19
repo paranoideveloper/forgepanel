@@ -104,9 +104,18 @@ func Transport() *http.Transport {
 	return t
 }
 
+// shared is the one transport every Client shares, so connections (and their
+// TLS sessions) are pooled across calls instead of re-dialled every time. The
+// proxy is still resolved per request by proxyFor, so a later Set takes effect.
+var (
+	sharedOnce sync.Once
+	shared     *http.Transport
+)
+
 // Client is the constructor every internet-bound call site uses.
 func Client(timeout time.Duration) *http.Client {
-	return &http.Client{Transport: Transport(), Timeout: timeout}
+	sharedOnce.Do(func() { shared = Transport() })
+	return &http.Client{Transport: shared, Timeout: timeout}
 }
 
 // ClientVia builds a client for a call that carries its OWN proxy, overriding

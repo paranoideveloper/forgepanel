@@ -17,6 +17,11 @@ export function setRuntime(config: EdgeConfig, secrets: EdgeSecrets): void {
   currentSecrets = secrets;
 }
 
+/** The data path needs only the config; it never loads secrets at all. */
+export function setRuntimeConfig(config: EdgeConfig): void {
+  currentConfig = config;
+}
+
 export function getGlobalConfig(): EdgeConfig | null { return currentConfig; }
 export function getGlobalSecrets(): EdgeSecrets | null { return currentSecrets; }
 

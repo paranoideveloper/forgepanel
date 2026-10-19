@@ -24,6 +24,16 @@ export function trojanOverWS(request: Request, opts: TrojanHandlerOptions): Resp
   const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
   server.accept();
   server.binaryType = 'arraybuffer';
+  trojanOverSocket(server, request.headers.get('sec-websocket-protocol') || '', opts);
+  return new Response(null, { status: 101, webSocket: client });
+}
+
+/**
+ * The protocol session on an accepted socket. A WebSocket from trojanOverWS, or the
+ * XHTTP stream adapter (xhttp.ts), which presents a request/response pair
+ * through the same send/close/readyState/event surface.
+ */
+export function trojanOverSocket(server: WebSocket, earlyData: string, opts: TrojanHandlerOptions): void {
 
   // Both events, before anything that can throw — see the same hook in vless.ts.
   server.addEventListener('close', () => releaseConnection(opts.handle));
@@ -32,11 +42,13 @@ export function trojanOverWS(request: Request, opts: TrojanHandlerOptions): Resp
   let address = '';
   let tag = '';
   const log = (msg: string, extra?: string) => {
-    if (getGlobalConfig()?.logLevel === 'none') return;
+    // Per-connection lines name the destinations people visit: only at the
+    // verbose levels an operator turns on to debug, never by default.
+    const lvl = getGlobalConfig()?.logLevel;
+    if (lvl !== 'info' && lvl !== 'debug') return;
     console.log(`[trojan ${address}:${tag}] ${msg}`, extra ?? '');
   };
 
-  const earlyData = request.headers.get('sec-websocket-protocol') || '';
   const readable = readableFromWebSocket(server, earlyData, log);
 
   const remote: { value: Socket | null } = { value: null };
@@ -72,5 +84,4 @@ export function trojanOverWS(request: Request, opts: TrojanHandlerOptions): Resp
     safeCloseWebSocket(server);
   });
 
-  return new Response(null, { status: 101, webSocket: client });
 }

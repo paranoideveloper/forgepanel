@@ -105,8 +105,9 @@ func transportSecurityParams(n *model.Node, v url.Values) {
 	v.Set("type", string(t.Network))
 	switch t.Network {
 	case model.NetWS, model.NetHTTPUpgrade:
-		if t.Path != "" {
-			v.Set("path", t.Path)
+		// LinkPath carries ws early data as `ed=` — the only way a link can.
+		if p := t.LinkPath(); p != "" {
+			v.Set("path", p)
 		}
 		if t.Host != "" {
 			v.Set("host", t.Host)

@@ -46,14 +46,27 @@ export async function handlePanelAPI(
   const { env, secrets } = ctx;
   const route = segments.join('/');
 
+  // The machine credential (the deploy/feed push token). A browser authenticates
+  // with the session cookie the password issued; the bot and the ForgePanel VPS
+  // have no browser and authenticate with this token instead.
+  const bearer = (request.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
+  const machineAuthed = bearer !== '' && timingSafeEqual(bearer, secrets.feedPushToken);
+
   // --- login is the only unauthenticated route ---------------------------
   if (route === 'login') {
     if (request.method !== 'POST') return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'POST only');
     const body = (await request.json().catch(() => ({}))) as { password?: string };
     const password = body.password ?? '';
 
-    // First-run: no password has ever been set, so the first POST sets it.
+    // First-run: no password has ever been set. This used to accept the FIRST
+    // anonymous POST — and the secure path is inside every subscription URL, so
+    // anyone holding a user's link could claim the panel. Only the holder of the
+    // deploy token may set the first password now.
     if (!secrets.adminHash) {
+      if (!machineAuthed) {
+        return respond(false, HttpStatus.UNAUTHORIZED,
+          'No password is set yet. Set it from your bot (🔑), or enter the deploy token.');
+      }
       if (password.length < 10) {
         return respond(false, HttpStatus.BAD_REQUEST, 'Choose a password of at least 10 characters.');
       }
@@ -83,13 +96,28 @@ export async function handlePanelAPI(
   // with the feed push token it already holds — enough to drive machine-safe
   // actions (register WARP, read config, download a WARP .conf) but it never
   // sees the admin password.
-  const bearer = (request.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
-  const machineAuthed = bearer !== '' && timingSafeEqual(bearer, secrets.feedPushToken);
   if (!machineAuthed && !(await isAuthenticated(request, secrets))) {
     return respond(false, HttpStatus.UNAUTHORIZED, 'Unauthorized.');
   }
 
   switch (route) {
+    case 'password': {
+      // Set or change the admin password (the bot's 🔑 button uses this with the
+      // deploy token, so each user picks their own). Rotating the session key
+      // signs out every existing session.
+      if (request.method !== 'PUT') return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'PUT only');
+      const body = (await request.json().catch(() => ({}))) as { password?: unknown };
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (password.length < 10) {
+        return respond(false, HttpStatus.BAD_REQUEST, 'Choose a password of at least 10 characters.');
+      }
+      secrets.adminSalt = randomToken(12);
+      secrets.adminHash = hashPassword(secrets.adminSalt, password);
+      secrets.sessionKey = randomToken(32);
+      await saveSecrets(env, secrets);
+      return respond(true, HttpStatus.OK, 'Password set. Every other session was signed out.');
+    }
+
     case 'status': {
       const clean = await loadCleanIPs(env);
       const feed = (await getJSON<CanonicalFeed>(env, KV_KEYS.feed)) ?? emptyFeed();

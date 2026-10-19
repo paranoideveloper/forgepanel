@@ -50,6 +50,73 @@ export interface BackendResult {
   ok: boolean;
 }
 
+// --- the backend pool -----------------------------------------------------------
+//
+// A pool of the operator's servers (one Cloudflare Tunnel hostname each). Every
+// client is ranked over the pool by rendezvous hashing on its IP: the same
+// client always lands on the same server (a stable exit IP — fewer account
+// security challenges), different clients spread evenly, and removing a server
+// moves only the clients that were on it. A server that just failed is tried
+// last for FAIL_PENALTY_MS, so one dead box costs a client one timeout, not one
+// per connection. The health map is per isolate, which is exactly the scope of
+// the connections it is protecting.
+
+const FAIL_PENALTY_MS = 30_000;
+const unhealthyUntil = new Map<string, number>();
+
+/** Test seam: forget every health mark. */
+export function resetBackendHealth(): void {
+  unhealthyUntil.clear();
+}
+
+export function markBackend(url: string, ok: boolean, now: number): void {
+  if (ok) unhealthyUntil.delete(url);
+  else unhealthyUntil.set(url, now + FAIL_PENALTY_MS);
+}
+
+/** FNV-1a, 32-bit: cheap, well spread, and plenty for picking among a few servers. */
+function hash32(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+/** The order in which this client tries the pool: healthy first, each part by rendezvous score. */
+export function rankBackends(urls: string[], key: string, now: number): string[] {
+  const scored = urls.map((u) => ({ u, s: hash32(`${key}|${u}`) }));
+  scored.sort((a, b) => b.s - a.s);
+  const healthy = scored.filter((x) => (unhealthyUntil.get(x.u) ?? 0) <= now).map((x) => x.u);
+  const sick = scored.filter((x) => (unhealthyUntil.get(x.u) ?? 0) > now).map((x) => x.u);
+  return [...healthy, ...sick];
+}
+
+function poolOf(cfg: BackendConfig): string[] {
+  const list = (cfg.urls ?? []).length ? cfg.urls : (cfg.url ? [cfg.url] : []);
+  return [...new Set(list.map((u) => u.trim()).filter(Boolean))];
+}
+
+/** workerd rejects these close codes outright, so forwarding one silently fails. */
+export function safeCloseCode(code: number): number {
+  if (!Number.isInteger(code) || code < 1000 || code >= 5000) return 1000;
+  if (code === 1004 || code === 1005 || code === 1006 || code === 1015) return 1000;
+  return code;
+}
+
+/** A close reason may be at most 123 UTF-8 bytes. */
+export function safeCloseReason(reason: string): string {
+  const enc = new TextEncoder();
+  if (enc.encode(reason).length <= 123) return reason;
+  let out = '';
+  for (const ch of reason) {
+    if (enc.encode(out + ch).length > 123) break;
+    out += ch;
+  }
+  return out;
+}
+
 /**
  * Forward a WebSocket upgrade to the backend and splice the two sockets.
  *
@@ -61,12 +128,14 @@ export async function forwardToBackend(
   request: Request,
   cfg: BackendConfig,
 ): Promise<BackendResult> {
-  const target = backendTarget(cfg.url, new URL(request.url));
-  if (!target) {
+  const pool = poolOf(cfg);
+  const incoming = new URL(request.url);
+  if (!pool.length) {
     return { response: new Response('Bad backend URL', { status: 500 }), ok: false };
   }
 
   const headers = new Headers(request.headers);
+  const clientKey = headers.get('CF-Connecting-IP') ?? 'anon';
   headers.delete('Host');
   headers.delete('Sec-WebSocket-Extensions');
   // cf-* headers describe the CLIENT↔Worker hop and confuse an origin that
@@ -78,24 +147,56 @@ export async function forwardToBackend(
   headers.set('Upgrade', 'websocket');
   if (cfg.token) headers.set('X-ForgeEdge-Token', cfg.token);
 
-  let upstream: Response;
-  try {
-    upstream = await fetch(target, { method: 'GET', headers, redirect: 'manual' });
-  } catch (e) {
-    return {
-      response: new Response(`Backend unreachable: ${e instanceof Error ? e.message : String(e)}`, { status: 502 }),
-      ok: false,
-    };
+  const order = cfg.strategy === 'ordered'
+    ? rankOrdered(pool, Date.now())
+    : rankBackends(pool, clientKey, Date.now());
+  const timeoutMs = cfg.timeoutMs > 0 ? cfg.timeoutMs : 4000;
+  const failures: string[] = [];
+
+  // Every attempt is the same bodiless GET (the early data rides in a header),
+  // so a refused or dead server costs nothing to retry on the next one.
+  for (const base of order) {
+    const target = backendTarget(base, incoming);
+    if (!target) { failures.push('bad url'); continue; }
+    let upstream: Response;
+    try {
+      upstream = await fetch(target, {
+        method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      markBackend(base, false, Date.now());
+      failures.push(e instanceof Error ? e.message : String(e));
+      continue;
+    }
+    const upstreamWS = (upstream as unknown as { webSocket?: WebSocket }).webSocket;
+    if (upstream.status !== 101 || !upstreamWS) {
+      markBackend(base, false, Date.now());
+      failures.push(`status ${upstream.status}`);
+      continue;
+    }
+    markBackend(base, true, Date.now());
+
+    // Native: hand the un-accepted upstream socket straight back. workerd then
+    // splices client and backend itself — no JavaScript per frame, real flow
+    // control, and close codes propagated by the runtime.
+    if (cfg.nativeRelay) return { response: upstream, ok: true };
+    return { response: jsRelay(upstreamWS), ok: true };
   }
 
-  const upstreamWS = (upstream as unknown as { webSocket?: WebSocket }).webSocket;
-  if (upstream.status !== 101 || !upstreamWS) {
-    return {
-      response: new Response(`Backend refused the upgrade (status ${upstream.status})`, { status: 502 }),
-      ok: false,
-    };
-  }
+  return {
+    response: new Response(`Backend unavailable (${failures.join('; ')})`, { status: 502 }),
+    ok: false,
+  };
+}
 
+/** Pool order for strategy 'ordered': as listed, healthy first. */
+function rankOrdered(urls: string[], now: number): string[] {
+  const healthy = urls.filter((u) => (unhealthyUntil.get(u) ?? 0) <= now);
+  return [...healthy, ...urls.filter((u) => !healthy.includes(u))];
+}
+
+/** The original JS pump, kept behind nativeRelay=false as an escape hatch. */
+function jsRelay(upstreamWS: WebSocket): Response {
   const pair = new WebSocketPair();
   const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
   server.accept();
@@ -108,7 +209,9 @@ export async function forwardToBackend(
       try { to.send(ev.data as ArrayBuffer | string); } catch { /* peer gone */ }
     });
     from.addEventListener('close', (ev: CloseEvent) => {
-      try { to.close(ev.code || 1000, ev.reason); } catch { /* already closed */ }
+      // A vanished peer reports 1006, which workerd refuses to send — the throw
+      // used to be swallowed and the other leg was never closed.
+      try { to.close(safeCloseCode(ev.code), safeCloseReason(ev.reason ?? '')); } catch { /* already closed */ }
     });
     from.addEventListener('error', () => {
       try { to.close(1011, 'relay error'); } catch { /* already closed */ }
@@ -117,8 +220,7 @@ export async function forwardToBackend(
 
   relay(server, upstreamWS);
   relay(upstreamWS, server);
-
-  return { response: new Response(null, { status: 101, webSocket: client }), ok: true };
+  return new Response(null, { status: 101, webSocket: client });
 }
 
 /**

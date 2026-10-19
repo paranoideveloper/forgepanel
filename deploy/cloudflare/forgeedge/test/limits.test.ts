@@ -209,7 +209,8 @@ describe('edge connection limits', () => {
     expect(validateConfig(notBool).length).toBeGreaterThan(0);
 
     // The defaults themselves must not be what a fresh deploy trips over.
-    expect(validateConfig({ ...defaultConfig(), trojanPassword: 'x' })).toEqual([]);
+    expect(validateConfig({ ...defaultConfig(), vlessUUID: '11111111-1111-4111-8111-111111111111', trojanPassword: 'x' })).toEqual([]);
+    expect(validateConfig({ ...defaultConfig(), trojanPassword: 'x' })).toContain('vlessUUID is required');
   });
 
   test('the vless handler gives the slot back when the socket closes', () => {

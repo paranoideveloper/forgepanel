@@ -1,10 +1,10 @@
 package edge
 
 import (
-	"github.com/forgepanel/forgepanel/internal/warp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/forgepanel/forgepanel/internal/warp"
 	"net/http"
 	"net/http/httptest"
 	"strings"

@@ -68,18 +68,109 @@ async function kvGetJSON<T>(env: Env, key: string): Promise<T | null> {
   }
 }
 
+/**
+ * A read of config or secrets that could not be completed. Distinct from "the
+ * key is missing": treating a failed read as a first boot used to overwrite the
+ * operator's real config with defaults (new UUID, backend off — every user cut
+ * off) and then spend the daily KV write quota re-doing it on every request.
+ */
+export class KVReadError extends Error {
+  constructor(key: string, cause: unknown) {
+    super(`KV read of ${key} failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'KVReadError';
+  }
+}
+
+/** Strict read: `null` ONLY for a key that does not exist; anything else throws. */
+async function kvGetStrict<T>(env: Env, key: string): Promise<T | null> {
+  let raw: string | null;
+  try {
+    raw = await env.KV.get(key);
+  } catch (e) {
+    throw new KVReadError(key, e);
+  }
+  if (raw === null || raw === undefined) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch (e) {
+    throw new KVReadError(key, e);
+  }
+}
+
+// --- isolate cache ------------------------------------------------------------
+//
+// Every request used to pay two KV reads (config + secrets) before doing
+// anything — on the data path that is one pair per proxied connection, which
+// exhausts the free plan's 100k reads/day at ~50k connections and adds a KV
+// round trip to every connect. KV itself is eventually consistent for ~60 s, so
+// a 30 s in-isolate cache changes staleness by nothing. On a read error the last
+// good copy is served for up to an hour; past that the store fails closed rather
+// than invent defaults. Keyed by the KV binding so separate namespaces (and
+// separate test cases) can never share an entry.
+
+const FRESH_MS = 30_000;
+const STALE_MS = 60 * 60_000;
+
+interface Stamped<T> { value: T; at: number }
+interface CacheEntry { cfg?: Stamped<EdgeConfig>; secrets?: Stamped<EdgeSecrets> }
+
+const cache = new WeakMap<object, CacheEntry>();
+
+function cacheFor(env: Env): CacheEntry {
+  const key = env.KV as unknown as object;
+  let entry = cache.get(key);
+  if (!entry) {
+    entry = {};
+    cache.set(key, entry);
+  }
+  return entry;
+}
+
+const REQUIRED_SECRET_FIELDS = ['securePath', 'sessionKey', 'feedPushToken', 'adminSalt'] as const;
+
 export async function loadSecrets(env: Env): Promise<EdgeSecrets> {
-  const found = await kvGetJSON<EdgeSecrets>(env, KV_KEYS.secrets);
-  if (found && found.securePath && found.sessionKey) return found;
-  const fresh = newSecrets(env);
-  await env.KV.put(KV_KEYS.secrets, JSON.stringify(fresh));
-  // The operator has no other way to learn the path on a fresh deploy.
-  console.log(`[forgeedge] bootstrapped. Panel: /${fresh.securePath}/panel`);
-  return fresh;
+  const c = cacheFor(env);
+  const now = Date.now();
+  // Copies out of the cache: the first-run login mutates its record in place
+  // before saving, and an unsaved mutation must never leak to other requests.
+  if (c.secrets && now - c.secrets.at < FRESH_MS) return { ...c.secrets.value };
+
+  let found: Partial<EdgeSecrets> | null;
+  try {
+    found = await kvGetStrict<Partial<EdgeSecrets>>(env, KV_KEYS.secrets);
+  } catch (e) {
+    if (c.secrets && now - c.secrets.at < STALE_MS) return { ...c.secrets.value };
+    throw e;
+  }
+
+  if (!found) {
+    const fresh = newSecrets(env);
+    await saveSecrets(env, fresh);
+    // The operator has no other way to learn the path on a fresh deploy.
+    console.log(`[forgeedge] bootstrapped. Panel: /${fresh.securePath}/panel`);
+    return { ...fresh };
+  }
+
+  // A record missing a field is repaired field by field. Regenerating the whole
+  // record would rotate the secure path (every link dead) and wipe the admin
+  // password; only what is actually absent is minted.
+  const missing = REQUIRED_SECRET_FIELDS.filter((k) => !found![k]);
+  if (missing.length) {
+    const fresh = newSecrets(env);
+    const repaired = { ...fresh, ...found } as EdgeSecrets;
+    for (const k of missing) repaired[k] = fresh[k];
+    await saveSecrets(env, repaired);
+    return { ...repaired };
+  }
+
+  const secrets = found as EdgeSecrets;
+  c.secrets = { value: secrets, at: now };
+  return { ...secrets };
 }
 
 export async function saveSecrets(env: Env, s: EdgeSecrets): Promise<void> {
   await env.KV.put(KV_KEYS.secrets, JSON.stringify(s));
+  cacheFor(env).secrets = { value: { ...s }, at: Date.now() };
 }
 
 /** Regenerate the secure path (and optionally the session key), invalidating every old URL. */
@@ -117,7 +208,18 @@ export function migrateConfig(stored: Partial<EdgeConfig> | null): EdgeConfig {
 }
 
 export async function loadConfig(env: Env): Promise<EdgeConfig> {
-  const stored = await kvGetJSON<Partial<EdgeConfig>>(env, KV_KEYS.config);
+  const c = cacheFor(env);
+  const now = Date.now();
+  if (c.cfg && now - c.cfg.at < FRESH_MS) return c.cfg.value;
+
+  let stored: Partial<EdgeConfig> | null;
+  try {
+    stored = await kvGetStrict<Partial<EdgeConfig>>(env, KV_KEYS.config);
+  } catch (e) {
+    // Never bootstrap on a failed read: serve the last good copy, or fail closed.
+    if (c.cfg && now - c.cfg.at < STALE_MS) return c.cfg.value;
+    throw e;
+  }
   const cfg = migrateConfig(stored);
 
   // Mint the client-facing identity on first boot so a fresh deploy already has
@@ -128,12 +230,14 @@ export async function loadConfig(env: Env): Promise<EdgeConfig> {
   if (!cfg.wsPathSalt) { cfg.wsPathSalt = randomToken(12); dirty = true; }
 
   if (dirty) await saveConfig(env, cfg);
+  c.cfg = { value: cfg, at: now };
   return cfg;
 }
 
 export async function saveConfig(env: Env, cfg: EdgeConfig, actor = 'system'): Promise<void> {
   cfg.version = CONFIG_VERSION;
   await env.KV.put(KV_KEYS.config, JSON.stringify(cfg));
+  cacheFor(env).cfg = { value: cfg, at: Date.now() };
   await mirrorToD1(env, cfg, actor);
 }
 

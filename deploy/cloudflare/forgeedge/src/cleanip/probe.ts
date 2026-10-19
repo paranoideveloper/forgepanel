@@ -10,7 +10,7 @@
  */
 
 import { connect } from 'cloudflare:sockets';
-import { parseHostPort } from '../common/net';
+import { dialHost, parseHostPort } from '../common/net';
 
 export interface ReachabilityResult {
   target: string;
@@ -28,7 +28,7 @@ export async function probeCleanIP(target: string, timeoutMs = 5000): Promise<Re
     setTimeout(() => reject(new Error('timeout')), timeoutMs));
 
   try {
-    const socket = connect({ hostname: host, port: dialPort });
+    const socket = connect({ hostname: dialHost(host), port: dialPort });
     const writer = socket.writable.getWriter();
     const req = 'GET /__down?bytes=1 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n';
     await writer.write(new TextEncoder().encode(req));

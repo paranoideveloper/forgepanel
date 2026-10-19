@@ -286,6 +286,13 @@ func (w *WorkerClient) PutConfigRaw(ctx context.Context, cfg map[string]any) (ma
 	return saved, nil
 }
 
+// SetAdminPassword sets (or replaces) the Worker's panel password using the
+// machine credential. Every existing panel session is signed out.
+func (w *WorkerClient) SetAdminPassword(ctx context.Context, password string) error {
+	_, err := w.call(ctx, http.MethodPut, w.URL("api", "password"), map[string]string{"password": password}, "edge-password")
+	return err
+}
+
 // CleanIPStore mirrors the Worker's clean-IP store summary.
 type CleanIPStore struct {
 	Entries   []string `json:"entries"`

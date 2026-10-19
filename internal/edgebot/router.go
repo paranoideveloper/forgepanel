@@ -3,9 +3,11 @@ package edgebot
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/forgepanel/forgepanel/internal/edge"
 )
@@ -29,7 +31,18 @@ type Incoming struct {
 }
 
 // Button is one inline keyboard button.
-type Button struct{ Text, Data string }
+// Button is one inline-keyboard button. Exactly one action applies, in this
+// order: URL opens a link, Copy puts text on the clipboard (Telegram's
+// copy_text button — no long-press-and-select), otherwise Data is a callback.
+//
+// Style colours the button ("success" green, "danger" red, "primary" blue);
+// empty leaves the app's default.
+type Button struct {
+	Text, Data string
+	URL        string
+	Copy       string
+	Style      string
+}
 
 // Out is one message to send.
 type Out struct {
@@ -50,11 +63,57 @@ type Router struct {
 	store       *Store
 	ops         Ops
 	botUsername string
+
+	// pending is the button-driven "now send me the value" state: a tapped
+	// button that needs free input (a token, a hostname, an IP) records what it
+	// is waiting for here, and the user's next plain message is consumed as that
+	// value. In-memory by design — if the bot restarts mid-prompt the user just
+	// taps again. Keyed by Telegram user id; value is a "kind" or "kind:worker".
+	mu      sync.Mutex
+	pending map[int64]string
+
+	// life runs the bot's background takedown/restore when the owner revokes or
+	// re-approves someone. Nil when the router is used on its own (unit tests).
+	life lifecycle
+}
+
+// lifecycle is the slow, background half of an owner decision.
+type lifecycle interface {
+	takedownUser(id int64, message string)
+	restoreUser(id int64)
+	rolloutAll(ownerChat int64)
+	unbanMembers(ownerChat int64)
+	healAll(ownerChat int64)
 }
 
 // NewRouter builds a router over a store and ops implementation.
 func NewRouter(store *Store, ops Ops) *Router {
-	return &Router{store: store, ops: ops}
+	return &Router{store: store, ops: ops, pending: map[int64]string{}}
+}
+
+// setPending records that the next plain message from id is the value for want.
+func (r *Router) setPending(id int64, want string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pending[id] = want
+}
+
+// takePending returns and clears any pending input request for id.
+func (r *Router) takePending(id int64) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	want, ok := r.pending[id]
+	if ok {
+		delete(r.pending, id)
+	}
+	return want, ok
+}
+
+// clearPending drops any pending request for id (e.g. when they navigate away).
+func (r *Router) clearPending(id int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.pending, id)
 }
 
 // SetBotUsername records the bot's @name for help text and group-command parsing.
@@ -78,10 +137,30 @@ func (r *Router) Handle(ctx context.Context, in Incoming) Result {
 	owner := r.store.IsOwner(in.UserID)
 	approved := owner || r.store.IsApproved(in.UserID)
 
+	// A Cloudflare token pasted on its own (the how-to says "send it here") is
+	// taken as /cf — and scrubbed from the chat whoever sent it.
+	if !strings.HasPrefix(text, "/") && looksLikeCFToken(text) {
+		if !approved {
+			res := r.handleAccessRequest(in)
+			res.DeleteIncoming = true
+			return res
+		}
+		r.clearPending(in.UserID)
+		return r.handleCF(ctx, in, []string{text})
+	}
+
 	// Gate: anyone not yet approved is funnelled into the request flow, whatever
 	// they typed. /start is just the most common way they arrive.
 	if !approved {
 		return r.handleAccessRequest(in)
+	}
+
+	// Button-driven input: if a tapped button is waiting for a value and the user
+	// sent a plain message (not a command), consume it as that value.
+	if !strings.HasPrefix(text, "/") {
+		if want, ok := r.takePending(in.UserID); ok {
+			return r.handlePendingInput(ctx, in, want, text)
+		}
 	}
 
 	cmd, args := parseCommand(text, r.botUsername)
@@ -126,10 +205,19 @@ func (r *Router) Handle(ctx context.Context, in Incoming) Result {
 		return r.handleUsers(in)
 	case "approve", "deny", "revoke":
 		return r.handleDecision(ctx, in, cmd, args)
+	case "unban":
+		return r.handleDecision(ctx, in, "approve", args)
 	default:
-		return Result{Outs: []Out{{ChatID: in.ChatID, Text: "🤔 I didn't catch that. Here's the menu:", Buttons: r.homeButtons(in.UserID)}}}
+		return Result{Outs: []Out{{ChatID: in.ChatID, Text: "🤔 متوجه نشدم. اینم منو:", Buttons: r.homeButtons(in.UserID)}}}
 	}
 }
+
+// cfTokenShape matches a Cloudflare API token: 40 URL-safe characters, or the
+// newer prefixed form (cfut_…, cfat_…). A UUID (36 with hyphens) or a domain
+// never matches.
+var cfTokenShape = regexp.MustCompile(`^(cf[a-z]{2}_)?[A-Za-z0-9_-]{40,64}$`)
+
+func looksLikeCFToken(s string) bool { return cfTokenShape.MatchString(s) }
 
 // parseCommand splits "/cmd@bot arg1 arg2" into ("cmd", ["arg1","arg2"]).
 func parseCommand(text, botUsername string) (string, []string) {
@@ -153,18 +241,18 @@ func (r *Router) handleAccessRequest(in Incoming) Result {
 		who := describeUser(in.UserID, in.Username, in.Name)
 		ownerMsg := Out{
 			ChatID: r.store.Owner(),
-			Text:   "🔔 New access request for ForgeEdge Bot:\n" + who + "\n\nApprove to let them deploy their own Workers.",
+			Text:   "🔔 درخواست دسترسی جدید برای ربات ForgeEdge:\n" + who + "\n\nتأیید کن تا بتونه کانفیگ خودش رو بسازه.",
 			Buttons: [][]Button{{
-				{Text: "✅ Approve", Data: "approve:" + strconv.FormatInt(in.UserID, 10)},
-				{Text: "❌ Deny", Data: "deny:" + strconv.FormatInt(in.UserID, 10)},
+				{Text: "✅ تأیید", Data: "approve:" + strconv.FormatInt(in.UserID, 10)},
+				{Text: "❌ رد", Data: "deny:" + strconv.FormatInt(in.UserID, 10)},
 			}},
 		}
-		userMsg := Out{ChatID: in.ChatID, Text: "👋 Request sent. The owner has to approve you before you can use the bot — you'll get a message here when they do."}
+		userMsg := Out{ChatID: in.ChatID, Text: "👋 درخواستت ثبت شد. مدیر باید تأییدت کنه — همین‌جا بهت خبر می‌دم."}
 		return Result{Outs: []Out{userMsg, ownerMsg}}
 	case RequestPending:
-		return r.reply(in, "⏳ Your request is still waiting for the owner to approve. Hang tight.")
+		return r.reply(in, "⏳ درخواستت هنوز منتظر تأیید مدیره. کمی صبر کن.")
 	case RequestBlocked:
-		return r.reply(in, "🚫 You don't have access to this bot.")
+		return r.reply(in, "🚫 به این ربات دسترسی نداری.")
 	default: // RequestApproved (owner) shouldn't reach here
 		return r.reply(in, r.helpText(r.store.IsOwner(in.UserID)))
 	}
@@ -172,37 +260,67 @@ func (r *Router) handleAccessRequest(in Incoming) Result {
 
 func (r *Router) handleUsers(in Incoming) Result {
 	if !r.store.IsOwner(in.UserID) {
-		return r.reply(in, "That command is owner-only.")
+		return r.reply(in, "این دستور فقط برای مدیره.")
 	}
+	return Result{Outs: []Out{r.usersScreen(in.ChatID)}}
+}
+
+// usersScreen is the owner's user manager: counts by status, and one tap to
+// unban any blocked user or everyone who is in the channel.
+func (r *Router) usersScreen(chat int64) Out {
 	users := r.store.ListUsers()
-	if len(users) == 0 {
-		return r.reply(in, "No users have contacted the bot yet.")
+	count := map[Status]int{}
+	var blocked []User
+	for _, u := range users {
+		if r.store.IsOwner(u.ID) {
+			continue
+		}
+		count[u.Status]++
+		if u.Status != StatusApproved {
+			blocked = append(blocked, u)
+		}
 	}
 	var b strings.Builder
-	b.WriteString("Users:\n")
-	for _, u := range users {
-		icon := map[Status]string{StatusApproved: "✅", StatusPending: "⏳", StatusRevoked: "🚫", StatusDenied: "🚫"}[u.Status]
-		fmt.Fprintf(&b, "%s %s — %s", icon, describeUser(u.ID, u.Username, u.Name), u.Status)
-		if n := len(u.Deployments); n > 0 {
-			fmt.Fprintf(&b, " · %d worker(s)", n)
+	fmt.Fprintf(&b, "%s👥 مدیریت کاربران\n\n", rlm)
+	fmt.Fprintf(&b, "%s✅ فعال: %s\n", rlm, ltr(itoa(count[StatusApproved])))
+	fmt.Fprintf(&b, "%s🚫 بن‌شده: %s\n", rlm, ltr(itoa(count[StatusRevoked]+count[StatusDenied])))
+	fmt.Fprintf(&b, "%s⏸ معلق (کانال رو ترک کرده): %s\n", rlm, ltr(itoa(count[StatusSuspended])))
+	fmt.Fprintf(&b, "%s⏳ در انتظار: %s\n", rlm, ltr(itoa(count[StatusPending])))
+	var rows [][]Button
+	if len(blocked) == 0 {
+		b.WriteString("\n" + rlm + "هیچ کاربر مسدودی نیست. 🎉")
+	} else {
+		b.WriteString("\n" + rlm + "روی هر نفر بزن تا آزاد بشه (کانفیگ‌هاش هم برمی‌گرده):")
+		const maxRows = 40
+		for i, u := range blocked {
+			if i == maxRows {
+				b.WriteString("\n" + rlm + "… و " + ltr(itoa(len(blocked)-maxRows)) + " نفر دیگر — یا: /unban <id>")
+				break
+			}
+			icon := map[Status]string{StatusRevoked: "🚫", StatusDenied: "🚫", StatusSuspended: "⏸", StatusPending: "⏳"}[u.Status]
+			label := strings.TrimSpace(icon + " 🔓 " + describeUser(u.ID, u.Username, u.Name))
+			if r := []rune(label); len(r) > 60 {
+				label = string(r[:60]) + "…"
+			}
+			rows = append(rows, []Button{{Text: label, Data: "unban:" + strconv.FormatInt(u.ID, 10)}})
 		}
-		b.WriteString("\n")
+		rows = append(rows, []Button{{Text: "🔓 آزاد کردن همه‌ی اعضای کانال", Data: "unbanall", Style: "success"}})
 	}
-	b.WriteString("\nManage: /approve <id> · /deny <id> · /revoke <id>")
-	return r.reply(in, b.String())
+	rows = append(rows, []Button{{Text: "🔄 تازه کن", Data: "m:users"}, {Text: "🏠 منو", Data: "home"}})
+	return Out{ChatID: chat, Text: b.String(), Buttons: rows}
 }
 
 // handleDecision serves the typed /approve|/deny|/revoke <id> forms.
 func (r *Router) handleDecision(ctx context.Context, in Incoming, cmd string, args []string) Result {
 	if !r.store.IsOwner(in.UserID) {
-		return r.reply(in, "That command is owner-only.")
+		return r.reply(in, "این دستور فقط برای مدیره.")
 	}
 	if len(args) < 1 {
-		return r.reply(in, "Usage: /"+cmd+" <telegram_id>")
+		return r.reply(in, "روش استفاده: /"+cmd+" <telegram_id>")
 	}
 	id, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil {
-		return r.reply(in, "That doesn't look like a Telegram id. Get it from /users.")
+		return r.reply(in, "این آی‌دی تلگرام نیست. از /users بگیرش.")
 	}
 	return r.decide(in, cmd, id)
 }
@@ -213,23 +331,35 @@ func (r *Router) decide(in Incoming, action string, targetID int64) Result {
 	var note string
 	switch action {
 	case "approve":
-		status, note = StatusApproved, "✅ Approved. They can use the bot now."
+		status, note = StatusApproved, "✅ تأیید شد. حالا می‌تونه از ربات استفاده کنه."
 	case "deny":
-		status, note = StatusDenied, "❌ Denied."
+		status, note = StatusDenied, "❌ رد شد."
 	case "revoke":
-		status, note = StatusRevoked, "🚫 Revoked — they can no longer use the bot."
+		status, note = StatusRevoked, "🚫 لغو شد — دیگه نمی‌تونه از ربات استفاده کنه."
 	default:
-		return r.reply(in, "Unknown decision.")
+		return r.reply(in, "تصمیم ناشناخته.")
 	}
+	prev, _ := r.store.Lookup(targetID)
 	if err := r.store.Decide(targetID, status); err != nil {
-		return r.reply(in, "Could not record that: "+err.Error())
+		return r.reply(in, "ثبت نشد: "+err.Error())
+	}
+	// Act on real transitions only. A revoke used to cut access but leave every
+	// Worker running; it now takes them down (KV kept), and a later approve —
+	// of someone revoked, or suspended by the channel gate — brings them back.
+	if r.life != nil {
+		switch {
+		case status == StatusRevoked && prev.Status == StatusApproved:
+			go r.life.takedownUser(targetID, "")
+		case status == StatusApproved && (prev.Status == StatusRevoked || prev.Status == StatusSuspended):
+			go r.life.restoreUser(targetID)
+		}
 	}
 	outs := []Out{{ChatID: in.ChatID, Text: note}}
 	// Tell the affected user, except on revoke where a silent cut-off is kinder.
 	if status == StatusApproved {
 		outs = append(outs, Out{ChatID: targetID,
-			Text:    "🎉 You're in! Welcome to ForgeEdge.\n\nI'll create your own Cloudflare Worker VPN edge and let you manage it right here. First, connect your Cloudflare account:",
-			Buttons: [][]Button{{{Text: "🔑 Connect Cloudflare", Data: "m:cf"}, {Text: "❓ Help", Data: "m:help"}}}})
+			Text:    "🎉 دسترسیت فعال شد! به ForgeEdge خوش اومدی.\n\nبرات یه کانفیگ اختصاصی روی Cloudflare می‌سازم و همینجا مدیریتش می‌کنی. اول حساب Cloudflare‌ات رو وصل کن:",
+			Buttons: [][]Button{{{Text: "🔑 اتصال Cloudflare", Data: "m:cf"}, {Text: "📖 راهنما", Data: "m:help"}}}})
 	}
 	res := Result{Outs: outs}
 	if in.IsCallback {
@@ -242,33 +372,78 @@ func (r *Router) handleCallback(ctx context.Context, in Incoming) Result {
 	data := in.CallbackData
 	parts := strings.SplitN(data, ":", 3)
 	switch parts[0] {
-	case "approve", "deny", "revoke":
+	case "rollout":
 		if !r.store.IsOwner(in.UserID) {
-			return Result{CallbackAnswer: "Owner only."}
+			return Result{CallbackAnswer: "فقط مدیر."}
+		}
+		if r.life == nil {
+			return Result{CallbackAnswer: "در دسترس نیست."}
+		}
+		go r.life.rolloutAll(in.ChatID)
+		return Result{CallbackAnswer: "شروع شد", Outs: []Out{{ChatID: in.ChatID,
+			Text: rlm + "⏳ بروزرسانی همه شروع شد — گزارش را این‌جا می‌فرستم."}}}
+
+	case "unban":
+		if !r.store.IsOwner(in.UserID) {
+			return Result{CallbackAnswer: "فقط مدیر."}
 		}
 		if len(parts) < 2 {
-			return Result{CallbackAnswer: "Malformed."}
+			return Result{CallbackAnswer: "نامعتبر."}
 		}
 		id, err := strconv.ParseInt(parts[1], 10, 64)
 		if err != nil {
-			return Result{CallbackAnswer: "Bad id."}
+			return Result{CallbackAnswer: "آی‌دی اشتباه."}
+		}
+		res := r.decide(in, "approve", id)
+		// The refreshed list first, so it replaces the screen the owner tapped.
+		res.Outs = append([]Out{r.usersScreen(in.ChatID)}, res.Outs...)
+		res.CallbackAnswer = "🔓 آزاد شد"
+		return res
+
+	case "unbanall":
+		if !r.store.IsOwner(in.UserID) {
+			return Result{CallbackAnswer: "فقط مدیر."}
+		}
+		if len(parts) < 2 || parts[1] != "go" {
+			return Result{Outs: []Out{{ChatID: in.ChatID,
+				Text: rlm + "🔓 همه‌ی کاربرانی که الان عضو کانال‌اند ولی بن، معلق یا در انتظارند آزاد شوند؟\n" +
+					rlm + "کانفیگ‌هایی که حذف شده بودند با همان لینک‌های قبلی برمی‌گردند.",
+				Buttons: [][]Button{{{Text: "✅ آزاد کن", Data: "unbanall:go", Style: "success"}, {Text: "انصراف", Data: "m:users"}}}}}}
+		}
+		if r.life == nil {
+			return Result{CallbackAnswer: "در دسترس نیست."}
+		}
+		go r.life.unbanMembers(in.ChatID)
+		return Result{CallbackAnswer: "شروع شد", Outs: []Out{{ChatID: in.ChatID,
+			Text: rlm + "⏳ در حال بررسی عضویت و آزادسازی — گزارش را این‌جا می‌فرستم."}}}
+
+	case "approve", "deny", "revoke":
+		if !r.store.IsOwner(in.UserID) {
+			return Result{CallbackAnswer: "فقط مدیر."}
+		}
+		if len(parts) < 2 {
+			return Result{CallbackAnswer: "نامعتبر."}
+		}
+		id, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			return Result{CallbackAnswer: "آی‌دی اشتباه."}
 		}
 		return r.decide(in, parts[0], id)
 	case "destroy":
 		// destroy:<name> — confirmed deletion from the inline button.
 		if len(parts) < 2 {
-			return Result{CallbackAnswer: "Malformed."}
+			return Result{CallbackAnswer: "نامعتبر."}
 		}
 		if !r.store.IsApproved(in.UserID) {
-			return Result{CallbackAnswer: "Not authorized."}
+			return Result{CallbackAnswer: "دسترسی نداری."}
 		}
 		return r.doDestroy(ctx, in, parts[1])
 	case "cancel":
-		return Result{CallbackAnswer: "Cancelled.", Outs: []Out{{ChatID: in.ChatID, Text: "Cancelled — nothing was deleted."}}}
+		return Result{CallbackAnswer: "لغو شد.", Outs: []Out{{ChatID: in.ChatID, Text: "لغو شد — چیزی حذف نشد.", Buttons: homeButton()}}}
 	case "home", "m", "w":
 		// Navigation buttons — approved users (and the owner) only.
 		if !r.store.IsApproved(in.UserID) {
-			return Result{CallbackAnswer: "Not authorized."}
+			return Result{CallbackAnswer: "دسترسی نداری."}
 		}
 		return r.handleMenuCallback(ctx, in, data)
 	default:
@@ -292,34 +467,34 @@ func (r *Router) handleCF(ctx context.Context, in Incoming, args []string) Resul
 	}
 	resolved, err := r.ops.VerifyCreds(ctx, token, account)
 	if err != nil {
-		res.Outs = []Out{{ChatID: in.ChatID, Text: "❌ That token didn't verify:\n" + errText(err) + "\n\nTap 🔑 to see how to make a good one.",
-			Buttons: [][]Button{{{Text: "🔑 How to get a token", Data: "m:cf"}, {Text: "🏠 Menu", Data: "home"}}}}}
+		res.Outs = []Out{{ChatID: in.ChatID, Text: "❌ توکن تأیید نشد:\n" + errText(err) + "\n\nبرای ساختن توکن درست دکمه 🔑 رو بزن.",
+			Buttons: [][]Button{{{Text: "🔑 روش گرفتن توکن", Data: "m:cf"}, {Text: "🏠 منو", Data: "home"}}}}}
 		return res
 	}
 	if err := r.store.SetCreds(in.UserID, token, resolved); err != nil {
-		res.Outs = []Out{{ChatID: in.ChatID, Text: "Stored the token but couldn't save: " + err.Error()}}
+		res.Outs = []Out{{ChatID: in.ChatID, Text: "توکن گرفته شد ولی ذخیره نشد: " + err.Error()}}
 		return res
 	}
-	res.Outs = []Out{{ChatID: in.ChatID, Text: "✅ Cloudflare connected! (token stored encrypted, your message deleted)\nAccount: " + resolved + "\n\n🚀 Ready — tap Deploy to create your first edge.",
-		Buttons: [][]Button{{{Text: "🚀 Deploy edge", Data: "m:deploy"}, {Text: "🏠 Menu", Data: "home"}}}}}
+	res.Outs = []Out{{ChatID: in.ChatID, Text: "✅ Cloudflare وصل شد! (توکن رمزنگاری‌شده ذخیره شد، پیامت پاک شد)\nحساب: " + resolved + "\n\n🚀 آماده‌ای — دکمه ساخت کانفیگ رو بزن.",
+		Buttons: [][]Button{{{Text: "🚀 ساخت کانفیگ جدید", Data: "m:deploy"}, {Text: "🏠 منو", Data: "home"}}}}}
 	return res
 }
 
 func (r *Router) handleWhoami(in Incoming) Result {
 	u, ok := r.store.Lookup(in.UserID)
-	role := "user"
+	role := "کاربر"
 	if r.store.IsOwner(in.UserID) {
-		role = "owner"
+		role = "مدیر"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "You are %s (%s).\n", describeUser(in.UserID, in.Username, in.Name), role)
+	fmt.Fprintf(&b, "👤 تو %s هستی (%s).\n", describeUser(in.UserID, in.Username, in.Name), role)
 	if ok && u.HasCreds() {
-		fmt.Fprintf(&b, "Cloudflare account: %s\n", u.CFAccount)
+		fmt.Fprintf(&b, "حساب Cloudflare: %s\n", u.CFAccount)
 	} else {
-		b.WriteString("No Cloudflare credentials stored yet — set them with /cf.\n")
+		b.WriteString("هنوز حساب Cloudflare وصل نکردی — از منوی اصلی دکمه 🔑 رو بزن.\n")
 	}
-	fmt.Fprintf(&b, "Workers: %d", len(r.store.Deployments(in.UserID)))
-	return r.reply(in, b.String())
+	fmt.Fprintf(&b, "تعداد کانفیگ‌ها: %d", len(r.store.Deployments(in.UserID)))
+	return Result{Outs: []Out{{ChatID: in.ChatID, Text: b.String(), Buttons: homeButton()}}}
 }
 
 // --- shared helpers ---------------------------------------------------------
@@ -328,17 +503,19 @@ func (r *Router) handleWhoami(in Incoming) Result {
 func (r *Router) requireCreds(userID int64) (token, account string, errMsg string) {
 	t, a, ok := r.store.Creds(userID)
 	if !ok {
-		return "", "", "Set your Cloudflare credentials first: /cf <api_token> [account_id]"
+		return "", "", "اول از منوی اصلی حساب Cloudflare‌ات رو وصل کن (دکمه 🔑)."
 	}
 	return t, a, ""
 }
 
 // mustDeployment resolves which Worker a command targets. If the first arg names
 // one it's used; otherwise, if the user has exactly one Worker, that's assumed.
-func (r *Router) mustDeployment(userID int64, args []string) (Deployment, []string, string) {
-	deps := r.store.Deployments(userID)
+// A button always carries the exact name it was drawn for, so a callback never
+// falls back: an old button for a deleted Worker must not act on the remaining one.
+func (r *Router) mustDeployment(in Incoming, args []string) (Deployment, []string, string) {
+	deps := r.store.Deployments(in.UserID)
 	if len(deps) == 0 {
-		return Deployment{}, nil, "You have no Workers yet. Deploy one with /deploy."
+		return Deployment{}, nil, "هنوز کانفیگی نداری. از منوی اصلی دکمه 🚀 ساخت کانفیگ رو بزن."
 	}
 	if len(args) > 0 {
 		for _, d := range deps {
@@ -346,6 +523,9 @@ func (r *Router) mustDeployment(userID int64, args []string) (Deployment, []stri
 				return d, args[1:], ""
 			}
 		}
+	}
+	if in.IsCallback {
+		return Deployment{}, nil, "این کانفیگ دیگه وجود نداره — از 📋 کانفیگ‌های من دوباره انتخاب کن."
 	}
 	if len(deps) == 1 {
 		return deps[0], args, ""
@@ -355,41 +535,31 @@ func (r *Router) mustDeployment(userID int64, args []string) (Deployment, []stri
 		names[i] = d.Name
 	}
 	sort.Strings(names)
-	return Deployment{}, nil, "You have several Workers — name which one: " + strings.Join(names, ", ")
+	return Deployment{}, nil, "چند تا کانفیگ داری — اسمشو بگو: " + strings.Join(names, ", ")
 }
 
 func (r *Router) helpText(owner bool) string {
+	// The bot is fully button-driven: the guide explains the buttons, never a
+	// command. Each line starts with RLM so the Persian reads right-to-left.
+	l := func(s string) string { return rlm + s + "\n" }
 	var b strings.Builder
-	b.WriteString("ForgeEdge Bot — deploy & manage your Cloudflare Worker edges from chat.\n\n")
-	b.WriteString("Setup\n")
-	b.WriteString("  /cf <token> [account]   store your Cloudflare creds (message auto-deleted)\n")
-	b.WriteString("  /whoami                 show your account + worker count\n\n")
-	b.WriteString("Workers\n")
-	b.WriteString("  /deploy [name] [domain] deploy a new edge\n")
-	b.WriteString("  /list                   your workers\n")
-	b.WriteString("  /status [name]          live worker status\n")
-	b.WriteString("  /sub [name]             subscription + free-config links\n")
-	b.WriteString("  /config [name]          dump the worker config\n")
-	b.WriteString("  /update [name]          re-upload the latest worker build\n")
-	b.WriteString("  /rotate [name]          rotate the secret path (kills old URLs)\n")
-	b.WriteString("  /destroy [name]         delete a worker\n\n")
-	b.WriteString("Clean IPs / CDN fronting\n")
-	b.WriteString("  /addip [name] <ip…>   /rmip [name] <ip>   /ips [name]\n")
-	b.WriteString("  /probeip [name] <ip>  /refreships [name]\n")
-	b.WriteString("  /sni [name] <sni>     /cdnhost [name] <host>   /cdnaddr [name] <addr…>\n\n")
-	b.WriteString("Transport / obfuscation\n")
-	b.WriteString("  /ports [name] <p…>    /fingerprint [name] <fp>   /fragment [name] on|off [len] [delay]\n")
-	b.WriteString("  /proxyip [name] <ip…> /nat64 [name] <prefix…>    /chain [name] <uri|off>\n")
-	b.WriteString("  /protocols [name] vless,trojan\n\n")
-	b.WriteString("Backends / subs / domain\n")
-	b.WriteString("  /backend [name] <url|off> [token]   /extsub [name] add|rm|list <url>   /domain [name] <host>\n\n")
-	b.WriteString("WARP (WireGuard + AmneziaWG)\n")
-	b.WriteString("  /warp [name]          register + attach a WARP pair\n")
-	b.WriteString("  /warpconf [name]      download the wg-quick .conf\n")
+	b.WriteString(l("📖 راهنمای ForgeEdge"))
+	b.WriteString(l("همه‌چیز با دکمه‌ست — نیازی به تایپ دستور نیست. 👇\n"))
+	b.WriteString(l("🔑 اتصال Cloudflare — لینک رو باز کن، Create Token بزن، و توکن رو همینجا بفرست."))
+	b.WriteString(l("🚀 ساخت کانفیگ جدید — یه کانفیگ اختصاصی می‌سازه."))
+	b.WriteString(l("📋 کانفیگ‌های من — لیست کانفیگ‌هات؛ روی هرکدوم بزن تا مدیریتش کنی."))
+	b.WriteString(l("📲 برنامه‌ها — لینک دانلود مستقیم برنامه برای اندروید، آیفون، ویندوز، مک و لینوکس."))
+	b.WriteString(l("❓ رفع مشکل — اگه وصل نشد، اینجا قدم‌به‌قدم راه‌حل هست.\n"))
+	b.WriteString(l("داخل هر کانفیگ:"))
+	b.WriteString(l("  🔗 لینک‌ها — با یه تاچ کپی کن: معمولی، 🧬 پترنیها، یا هر دو. صفحه‌ی QR هم داره."))
+	b.WriteString(l("  🇮🇷 حالت ایران — اپراتورت رو بزن؛ بهترین تنظیمات خودکار اعمال می‌شه."))
+	b.WriteString(l("  📊 وضعیت — سلامت کانفیگ + مصرف امروز از سقف ۱۰۰ هزار درخواست رایگان Cloudflare."))
+	b.WriteString(l("  🚑 تعمیر — اگه کانفیگ خراب شده باشه (مثل ارور 1101)، وضعیت این دکمه رو نشونت می‌ده."))
+	b.WriteString(l("  🔄 بروزرسانی · ♻️ تعویض مسیر · 🖥 پنل · 🛡 WARP · 🌐 دامنه · 🧹 آی‌پی تمیز · ⚙️ پیشرفته · 🗑 حذف\n"))
+	b.WriteString(l("🌍 همه‌ی ترافیک از سرورهای خودمون خارج می‌شه، نه آی‌پی Cloudflare. تورنت و سایت‌های غیراخلاقی مسدودن."))
+	b.WriteString(l("💡 وقتی دکمه‌ای مقدار بخواد (مثل دامنه یا آی‌پی)، فقط همون مقدار رو بفرست."))
 	if owner {
-		b.WriteString("\nOwner\n")
-		b.WriteString("  /users                list requests + approved\n")
-		b.WriteString("  /approve <id>  /deny <id>  /revoke <id>\n")
+		b.WriteString(l("\n👥 مدیریت کاربران — مخصوص مدیر: لیست بن‌شده‌ها، آزاد کردن با یک تاچ، یا «آزاد کردن همه‌ی اعضای کانال». تایپی: /unban <id>"))
 	}
 	return b.String()
 }
@@ -414,17 +584,15 @@ func join(parts []string) string {
 	return strings.Join(parts, " ") + " "
 }
 
-// errText renders an error for chat, appending an edge remediation when present.
+// errText renders an error for chat.
 func errText(err error) string {
 	if err == nil {
 		return ""
 	}
 	if e, ok := edge.AsError(err); ok {
-		msg := e.Message
-		if e.Remediation != "" {
-			msg += "\n→ " + e.Remediation
-		}
-		return msg
+		// Remediation is written for operators (forgectl flags, store paths);
+		// a bot user can't act on it, so only the message is shown.
+		return e.Message
 	}
 	return err.Error()
 }

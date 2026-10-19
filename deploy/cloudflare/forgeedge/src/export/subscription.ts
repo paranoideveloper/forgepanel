@@ -14,8 +14,8 @@
 
 import type { Node } from '../model/node';
 import type { EdgeConfig } from '../config/schema';
-import { plainLinksMode, type PatternMode } from './uri';
-import { singboxOutbound, SingboxUnsupportedError, type JObj } from './singbox';
+import { plainLinksMode, PATTERN_CS, PATTERN_FM, type PatternMode } from './uri';
+import { singboxOutbounds, retagOutbounds, SingboxUnsupportedError, type JObj } from './singbox';
 import { xrayOutbound, XrayUnsupportedError } from './xray';
 import { clashProxy, toYAML, uniqueClashName, ClashUnsupportedError, type YValue } from './clash';
 import { goMarshalIndent, type JSONValue } from './gojson';
@@ -66,7 +66,7 @@ export interface SubscriptionInput {
   nodes: OriginTaggedNode[];
   /** Shown in Profile-Title and as the config remark. */
   title: string;
-  /** unsafe-uTLS pattern variant for link/v2ray formats. */
+  /** unsafe-uTLS pattern variant for the link, v2ray and xray formats. */
   pattern?: PatternMode;
 }
 
@@ -135,17 +135,25 @@ export function renderSingbox(input: SubscriptionInput): string {
   const skipped: string[] = [];
 
   input.nodes.forEach(({ node, origin }, i) => {
-    let o: JObj;
+    // Outbounds, plural — a ShadowTLS node is a PAIR (mirrors Go api/sub.go).
+    let rendered: JObj[];
     try {
-      o = singboxOutbound(node);
+      rendered = singboxOutbounds(node);
     } catch (e) {
       if (e instanceof SingboxUnsupportedError) { skipped.push(`${node.remark ?? node.protocol}: ${e.message}`); return; }
       throw e;
     }
-    const tag = alloc(String(o.tag ?? ''), `node-${i}`);
-    o.tag = tag;
-    applySingboxFragment(o, cfg.fragment);
-    outbounds.push(o);
+    const tag = alloc(String(rendered[0].tag ?? ''), `node-${i}`);
+    // Renames the primary AND repoints its detour, so a deduplicated tag cannot
+    // leave the camouflage half unreachable.
+    retagOutbounds(rendered, tag);
+    // Fragmentation is a flag on each outbound's tls object, so over the whole
+    // pair it lands on the camouflage half — the one that carries TLS.
+    for (const o of rendered) {
+      applySingboxFragment(o, cfg.fragment);
+      outbounds.push(o);
+    }
+    // Only the primary is a selectable proxy; the camouflage is internal.
     allTags.push(tag);
     const g = groupFor(origin);
     if (!byGroup.has(g)) byGroup.set(g, []);
@@ -193,6 +201,27 @@ export function renderSingbox(input: SubscriptionInput): string {
 // xray
 // ---------------------------------------------------------------------------
 
+/**
+ * The patterniha copy of a TLS outbound: fingerprint "unsafe" (uTLS sends
+ * exactly the listed cipher suites and nothing of its own), the community cipher
+ * list, and the two-stage ClientHello fragment as `finalmask.tcp` (replacing any
+ * plain fragment; UDP masks are kept). Null for anything without TLS — REALITY
+ * and plain transports have no ClientHello to reshape this way.
+ */
+export function xrayPatterned(o: JObj): JObj | null {
+  const ss = o.streamSettings as JObj | undefined;
+  if (!ss || ss.security !== 'tls') return null;
+  const copy = JSON.parse(JSON.stringify(o)) as JObj;
+  const css = copy.streamSettings as JObj;
+  const tls = { ...((css.tlsSettings as JObj | undefined) ?? {}) };
+  tls.fingerprint = 'unsafe';
+  tls.cipherSuites = PATTERN_CS;
+  css.tlsSettings = tls;
+  const prior = (css.finalmask as JObj | undefined) ?? {};
+  css.finalmask = { ...prior, tcp: (JSON.parse(PATTERN_FM) as JObj).tcp };
+  return copy;
+}
+
 export function renderXray(input: SubscriptionInput): string {
   const { cfg } = input;
   const alloc = tagAllocator(['direct', 'block', 'dns-out']);
@@ -209,15 +238,21 @@ export function renderXray(input: SubscriptionInput): string {
       if (e instanceof XrayUnsupportedError) { skipped.push(`${node.remark ?? node.protocol}: ${e.message}`); return; }
       throw e;
     }
-    const tag = alloc(String(o.tag ?? ''), `proxy-${i}`);
-    o.tag = tag;
     applyXrayFinalMask(o, { fragment: cfg.fragment, udpNoises: cfg.udpNoises });
     applyXrayECH(o, cfg.enableECH, cfg.echServerName, cfg.localDNS);
-    outbounds.push(o);
-    allTags.push(tag);
+    const mode = input.pattern ?? 'off';
+    const patterned = mode === 'off' ? null : xrayPatterned(o);
+    const variants: JObj[] = !patterned ? [o] : mode === 'only' ? [patterned] : [o, patterned];
     const g = groupFor(origin);
     if (!byGroup.has(g)) byGroup.set(g, []);
-    byGroup.get(g)!.push(tag);
+    for (const v of variants) {
+      const want = String(v.tag ?? '') + (v === patterned && mode === 'both' ? ' · Patt' : '');
+      const tag = alloc(want, `proxy-${i}`);
+      v.tag = tag;
+      outbounds.push(v);
+      allTags.push(tag);
+      byGroup.get(g)!.push(tag);
+    }
   });
 
   // Xray expresses failover as a balancer with a leastPing strategy fed by the

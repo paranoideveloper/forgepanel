@@ -130,7 +130,7 @@ describe('WARP .conf over the machine channel', () => {
   test('the Worker panel offers the paste-accounts flow, not a dead self-register button', () => {
     const html = panelHTML(PATH, false);
     expect(html).toContain('storeWarp');
-    expect(html).toContain('cannot register WARP itself');
+    expect(html).toContain('wgcf'); // manual paste-accounts hint
     // the old promise of in-Worker registration must be gone
     expect(html).not.toContain('Register 2 WARP accounts');
   });

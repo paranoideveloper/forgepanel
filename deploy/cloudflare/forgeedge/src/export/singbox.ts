@@ -330,16 +330,73 @@ function singboxProtocol(n: Node): JObj {
   }
 }
 
-/** Mirror of `render.SingboxOutbound`. Clones, normalizes and validates first. */
-export function singboxOutbound(n: Node): JObj {
+/**
+ * Mirror of `render.SingboxOutbounds`: every outbound a node needs, primary
+ * FIRST. Most protocols are one outbound. ShadowTLS is two — sing-box models it
+ * as camouflage the REAL proxy (an inner Shadowsocks) detours through. Emitting
+ * the bare shadowtls outbound alone gave a config that connected, mimicked TLS
+ * perfectly and carried nothing. Anything ASSEMBLING a config must use this.
+ */
+export function singboxOutbounds(n: Node): JObj[] {
   const c = normalized(n);
   const err = validate(c);
   if (err) throw new SingboxUnsupportedError(err);
   const out = singboxProtocol(c);
-  out.tag = tagOr(c.tag, 'proxy');
+  const tag = tagOr(c.tag, 'proxy');
+  out.tag = tag;
   if (sbSupportsMultiplex(c.protocol)) {
     const m = sbMultiplex(c.multiplex);
     if (m) out.multiplex = m;
   }
-  return out;
+  if (c.protocol === 'shadowtls') return sbShadowTLSPair(c, tag, out);
+  return [out];
+}
+
+/** Mirror of `render.SingboxOutbound`: the primary outbound only. */
+export function singboxOutbound(n: Node): JObj {
+  return singboxOutbounds(n)[0];
+}
+
+/** Names the camouflage half of a ShadowTLS pair (Go `stlsSupportSuffix`). */
+const STLS_SUPPORT_SUFFIX = '-stls';
+
+/**
+ * Mirror of `render.RetagOutbounds`: rename the primary and repoint anything
+ * detouring through it, so deduplicating tags can never leave a detour aimed at
+ * a tag that no longer exists (sing-box refuses such a config).
+ */
+export function retagOutbounds(outs: JObj[], tag: string): void {
+  if (outs.length === 0) return;
+  const old = typeof outs[0].tag === 'string' ? outs[0].tag : '';
+  outs[0].tag = tag;
+  if (outs.length === 1 || old === '') return;
+  for (const o of outs.slice(1)) {
+    const prev = typeof o.tag === 'string' ? o.tag : '';
+    if (!prev.startsWith(old)) continue;
+    const next = tag + prev.slice(old.length);
+    o.tag = next;
+    if (outs[0].detour === prev) outs[0].detour = next;
+  }
+}
+
+/**
+ * Mirror of `render.sbShadowTLSPair`. The primary keeps the node's tag (what a
+ * selector or route already points at); the camouflage takes a derived one. The
+ * credentials are the INNER Shadowsocks pair — the shadowtls password only
+ * authenticates the mimicry layer. No server/server_port on the inner: the
+ * detour supplies the connection, and setting them would bypass the camouflage.
+ */
+function sbShadowTLSPair(c: Node, tag: string, stls: JObj): JObj[] {
+  const supportTag = tag + STLS_SUPPORT_SUFFIX;
+  stls.tag = supportTag;
+  const inner: JObj = {
+    type: 'shadowsocks', tag,
+    method: c.shadowtls?.inner_method ?? '', password: c.shadowtls?.inner_password ?? '',
+    detour: supportTag,
+  };
+  const m = sbMultiplex(c.multiplex);
+  if (m) inner.multiplex = m;
+  // Multiplex belongs to the proxy, not to the camouflage.
+  delete stls.multiplex;
+  return [inner, stls];
 }

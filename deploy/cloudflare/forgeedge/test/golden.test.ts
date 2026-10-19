@@ -123,11 +123,21 @@ describe('golden: parity with the Go canonical model', () => {
       proxies.push(stripUndefined(p));
       names.push(p.name);
     }
-    const doc: Record<string, YValue> = {
-      proxies,
-      'proxy-groups': [{ name: 'PROXY', type: 'select', proxies: names.length ? names : ['DIRECT'] }],
-      rules: ['MATCH,PROXY'],
-    };
+    // Since 2026-08-30 ClashYAML leads with a latency-tested "Best Ping" group
+    // (defaults: gstatic generate_204, 60 s, 50 ms) that the selector lists
+    // first, whenever there is more than one node to choose between.
+    const members = names.length ? names : ['DIRECT'];
+    const groups: YValue[] = [];
+    let selector: YValue[] = members;
+    if (g.cases.length > 1 && members.length > 1) {
+      groups.push({
+        name: 'Best Ping', type: 'url-test', proxies: members,
+        url: 'http://www.gstatic.com/generate_204', interval: 60, tolerance: 50,
+      });
+      selector = ['Best Ping', ...members];
+    }
+    groups.push({ name: 'PROXY', type: 'select', proxies: selector });
+    const doc: Record<string, YValue> = { proxies, 'proxy-groups': groups, rules: ['MATCH,PROXY'] };
     expect(toYAML(doc)).toBe(g.clash_yaml);
   });
 });

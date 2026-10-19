@@ -20,9 +20,17 @@ var allowedCFPorts = map[int]bool{
 	80: true, 8080: true, 8880: true, 2052: true, 2082: true, 2086: true, 2095: true, // http
 }
 
+// operatorManagedExit are the exit settings an operator exit pool owns.
+var operatorManagedExit = map[string]bool{"proxyip": true, "nat64": true, "chain": true, "backend": true}
+
 // handleConfigCommand resolves the target Worker then dispatches the field edit.
 func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd string, args []string) Result {
-	d, rest, errMsg := r.mustDeployment(in.UserID, args)
+	// With an operator exit pool, these settings are not the user's to change:
+	// a re-seed would silently undo them, and strict mode never uses them.
+	if operatorManagedExit[cmd] && r.ops.BackendManaged() {
+		return r.reply(in, rlm+"🔒 این تنظیم را اپراتور مدیریت می‌کند — همه‌ی ترافیک از سرورهای اپراتور خارج می‌شود.")
+	}
+	d, rest, errMsg := r.mustDeployment(in, args)
 	if errMsg != "" {
 		return r.reply(in, errMsg)
 	}
@@ -31,13 +39,13 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 	case "ips":
 		cfg, err := r.ops.GetConfig(ctx, d)
 		if err != nil {
-			return r.reply(in, "Couldn't read config:\n"+errText(err))
+			return r.reply(in, "نتونستم تنظیمات رو بخونم:\n"+errText(err))
 		}
 		ips := asStringSlice(cfg["cleanIPs"])
 		if len(ips) == 0 {
-			return r.reply(in, d.Name+" has no manual clean IPs. Add some with /addip, or /refreships to mint fresh Cloudflare edge IPs.")
+			return r.reply(in, ltr(d.DisplayName())+" هنوز آی‌پی تمیز دستی نداره. از دکمه 🧹 اضافه کن یا «تازه‌سازی خودکار» رو بزن.")
 		}
-		return r.reply(in, d.Name+" clean IPs ("+strconv.Itoa(len(ips))+"):\n"+strings.Join(ips, "\n"))
+		return r.reply(in, "آی‌پی‌های تمیز "+ltr(d.DisplayName())+" ("+strconv.Itoa(len(ips))+"):\n"+strings.Join(ips, "\n"))
 
 	case "probeip":
 		if len(rest) < 1 {
@@ -45,27 +53,27 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 		}
 		pr, err := r.ops.ProbeCleanIP(ctx, d, rest[0])
 		if err != nil {
-			return r.reply(in, "Probe failed:\n"+errText(err))
+			return r.reply(in, "تست ناموفق بود:\n"+errText(err))
 		}
 		lat := "n/a"
 		if pr.AvgLatencyMs != nil {
 			lat = strconv.Itoa(*pr.AvgLatencyMs) + " ms"
 		}
-		return r.reply(in, fmt.Sprintf("Probe %s: %s reachable, avg %s", pr.Target, pr.SuccessRate, lat))
+		return r.reply(in, fmt.Sprintf("تست %s: %s در دسترس، میانگین %s", pr.Target, pr.SuccessRate, lat))
 
 	case "refreships":
 		st, err := r.ops.RefreshCleanIPs(ctx, d)
 		if err != nil {
-			return r.reply(in, "Refresh failed:\n"+errText(err))
+			return r.reply(in, "تازه‌سازی ناموفق بود:\n"+errText(err))
 		}
-		return r.reply(in, fmt.Sprintf("♻️ %s clean IPs refreshed: %d entries now.", d.Name, len(st.Entries)))
+		return r.reply(in, fmt.Sprintf("♻️ آی‌پی‌های تمیز %s تازه شد: الان %d تا.", d.Name, len(st.Entries)))
 
 	case "refreshext":
 		n, err := r.ops.RefreshExternal(ctx, d)
 		if err != nil {
-			return r.reply(in, "Refresh failed:\n"+errText(err))
+			return r.reply(in, "تازه‌سازی ناموفق بود:\n"+errText(err))
 		}
-		return r.reply(in, fmt.Sprintf("♻️ %s external subs refreshed: %d nodes merged.", d.Name, n))
+		return r.reply(in, fmt.Sprintf("♻️ ساب‌های خارجی %s تازه شد: %d نود اضافه شد.", d.Name, n))
 
 	case "addip":
 		if len(rest) < 1 {
@@ -76,7 +84,7 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 			before := len(cur)
 			cur = appendUnique(cur, rest...)
 			cfg["cleanIPs"] = cur
-			return fmt.Sprintf("clean IPs %d → %d", before, len(cur)), nil
+			return fmt.Sprintf("%d آی‌پی تمیز اضافه شد و توی لینک اشتراک قرار گرفت (مجموع %d).", len(cur)-before, len(cur)), nil
 		})
 
 	case "rmip":
@@ -87,33 +95,33 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 			cur := asStringSlice(cfg["cleanIPs"])
 			cur, removed := removeItem(cur, rest[0])
 			if !removed {
-				return "", fmt.Errorf("%s isn't in the clean-IP list", rest[0])
+				return "", fmt.Errorf("%s توی لیست آی‌پی تمیز نیست", rest[0])
 			}
 			cfg["cleanIPs"] = cur
-			return "removed " + rest[0] + ", " + strconv.Itoa(len(cur)) + " left", nil
+			return fmt.Sprintf("%s حذف شد، %d تا مونده", rest[0], len(cur)), nil
 		})
 
 	case "sni":
 		val := firstOrEmpty(rest)
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			cfg["customCdnSni"] = val
-			return "fronting SNI = " + orCleared(val), nil
+			return "SNI فرانتینگ = " + orCleared(val), nil
 		})
 
 	case "cdnhost":
 		val := firstOrEmpty(rest)
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			cfg["customCdnHost"] = val
-			return "CDN Host header = " + orCleared(val), nil
+			return "CDN Host = " + orCleared(val), nil
 		})
 
 	case "cdnaddr":
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			cfg["customCdnAddrs"] = append([]string{}, rest...)
 			if len(rest) == 0 {
-				return "custom CDN addresses cleared", nil
+				return "آدرس‌های CDN پاک شد", nil
 			}
-			return fmt.Sprintf("custom CDN addresses set (%d)", len(rest)), nil
+			return fmt.Sprintf("آدرس‌های CDN تنظیم شد (%d)", len(rest)), nil
 		})
 
 	case "ports":
@@ -126,7 +134,7 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 		}
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			cfg["ports"] = ports
-			return "advertised ports = " + joinInts(ports), nil
+			return "پورت‌ها = " + joinInts(ports), nil
 		})
 
 	case "fingerprint":
@@ -135,7 +143,7 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 		}
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			cfg["fingerprint"] = rest[0]
-			return "uTLS fingerprint = " + rest[0], nil
+			return "فینگرپرینت = " + rest[0], nil
 		})
 
 	case "fragment":
@@ -146,38 +154,38 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 			if len(rest) == 1 && strings.EqualFold(rest[0], "off") {
 				cfg["proxyIPMode"] = "off"
 				cfg["proxyIPs"] = []string{}
-				return "proxyIP disabled", nil
+				return "پروکسی‌آی‌پی خاموش شد", nil
 			}
 			if len(rest) == 0 {
 				return "", fmt.Errorf("usage: /proxyip [name] <relay-ip…> | off")
 			}
 			cfg["proxyIPs"] = append([]string{}, rest...)
 			cfg["proxyIPMode"] = "proxyip"
-			return fmt.Sprintf("proxyIP on, %d relay(s)", len(rest)), nil
+			return fmt.Sprintf("پروکسی‌آی‌پی روشن شد (%d رله)", len(rest)), nil
 		})
 
 	case "nat64":
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			if len(rest) == 1 && strings.EqualFold(rest[0], "off") {
 				cfg["proxyIPMode"] = "off"
-				return "NAT64 disabled", nil
+				return "NAT64 خاموش شد", nil
 			}
 			if len(rest) == 0 {
 				return "", fmt.Errorf("usage: /nat64 [name] <[ipv6:prefix::]…> | off")
 			}
 			cfg["nat64Prefixes"] = append([]string{}, rest...)
 			cfg["proxyIPMode"] = "nat64"
-			return fmt.Sprintf("NAT64 on, %d prefix(es)", len(rest)), nil
+			return fmt.Sprintf("NAT64 روشن شد (%d پیشوند)", len(rest)), nil
 		})
 
 	case "chain":
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			if len(rest) == 0 || strings.EqualFold(rest[0], "off") {
 				cfg["chainProxy"] = ""
-				return "chain proxy cleared", nil
+				return "چین‌پروکسی پاک شد", nil
 			}
 			cfg["chainProxy"] = rest[0]
-			return "chain proxy set", nil
+			return "چین‌پروکسی تنظیم شد", nil
 		})
 
 	case "backend":
@@ -185,14 +193,14 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 			b := getMap(cfg, "backend")
 			if len(rest) == 0 || strings.EqualFold(rest[0], "off") {
 				b["enabled"] = false
-				return "backend mode off (edge terminates directly)", nil
+				return "حالت بک‌اند خاموش شد", nil
 			}
 			b["enabled"] = true
 			b["url"] = rest[0]
 			if len(rest) >= 2 {
 				b["token"] = rest[1]
 			}
-			return "backend mode → " + rest[0], nil
+			return "بک‌اند → " + rest[0], nil
 		})
 
 	case "extsub":
@@ -204,14 +212,14 @@ func (r *Router) handleConfigCommand(ctx context.Context, in Incoming, cmd strin
 		}
 		protos := parseProtocols(rest)
 		if len(protos) == 0 {
-			return r.reply(in, "⚠️ pick at least one of: vless, trojan")
+			return r.reply(in, "⚠️ حداقل یکی رو انتخاب کن: vless یا trojan")
 		}
 		return r.editConfig(ctx, in, d, func(cfg map[string]any) (string, error) {
 			cfg["protocols"] = protos
-			return "protocols = " + strings.Join(protos, ", "), nil
+			return "پروتکل‌ها = " + strings.Join(protos, ", "), nil
 		})
 	}
-	return r.reply(in, "Unknown config command.")
+	return r.reply(in, "دستور ناشناخته.")
 }
 
 func (r *Router) handleFragment(ctx context.Context, in Incoming, d Deployment, rest []string) Result {
@@ -266,7 +274,7 @@ func (r *Router) handleExtSub(ctx context.Context, in Incoming, d Deployment, re
 	if action == "list" {
 		cfg, err := r.ops.GetConfig(ctx, d)
 		if err != nil {
-			return r.reply(in, "Couldn't read config:\n"+errText(err))
+			return r.reply(in, "نتونستم تنظیمات رو بخونم:\n"+errText(err))
 		}
 		subs := asStringSlice(cfg["externalSubs"])
 		if len(subs) == 0 {
@@ -303,16 +311,16 @@ func (r *Router) handleExtSub(ctx context.Context, in Incoming, d Deployment, re
 func (r *Router) editConfig(ctx context.Context, in Incoming, d Deployment, mutate func(cfg map[string]any) (string, error)) Result {
 	cfg, err := r.ops.GetConfig(ctx, d)
 	if err != nil {
-		return r.reply(in, "Couldn't read config:\n"+errText(err))
+		return r.reply(in, "نتونستم تنظیمات رو بخونم:\n"+errText(err))
 	}
 	summary, err := mutate(cfg)
 	if err != nil {
 		return r.reply(in, "⚠️ "+err.Error())
 	}
 	if _, err := r.ops.PutConfig(ctx, d, cfg); err != nil {
-		return r.reply(in, "The edge rejected the change:\n"+errText(err))
+		return r.reply(in, "کانفیگ تغییر رو نپذیرفت:\n"+errText(err))
 	}
-	return r.reply(in, "✅ "+d.Name+": "+summary)
+	return r.reply(in, rlm+"✅ "+ltr(d.DisplayName())+": "+summary)
 }
 
 // --- small pure helpers -----------------------------------------------------

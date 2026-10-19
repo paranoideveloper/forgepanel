@@ -9,6 +9,7 @@
  * the whole document.
  */
 
+import { plainLinks } from '../src/export/uri';
 import { describe, expect, test } from 'bun:test';
 import { defaultConfig, type EdgeConfig } from '../src/config/schema';
 import type { Node } from '../src/model/node';
@@ -95,7 +96,7 @@ function combined(c = cfg()): OriginTaggedNode[] {
 
 describe('edge node minting', () => {
   test('produces one node per protocol × port × address', () => {
-    const c = cfg({ protocols: ['vless', 'trojan'], ports: [443, 8443] });
+    const c = cfg({ protocols: ['vless', 'trojan'], ports: [443, 8443], xhttp: false });
     const nodes = buildEdgeNodes({
       cfg: c, identity: IDENTITY, workerHost: 'forgeedge.workers.dev',
       addresses: ['104.16.0.1', 'cf.example.com'],
@@ -104,6 +105,32 @@ describe('edge node minting', () => {
     expect(nodes).toHaveLength(12);
     expect(nodes.every((n) => n.transport.network === 'ws')).toBe(true);
     expect(nodes.every((n) => n.security.type === 'tls')).toBe(true);
+  });
+
+  test('XHTTP adds stream-one VLESS entries on the TLS ports only, after the WS ones', () => {
+    const c = cfg({ protocols: ['vless', 'trojan'], ports: [80, 443, 8443] });
+    const nodes = buildEdgeNodes({
+      cfg: c, identity: IDENTITY, workerHost: 'forgeedge.workers.dev', addresses: ['104.16.0.1'],
+    });
+    const xh = nodes.filter((n) => n.transport.network === 'xhttp');
+    // VLESS only × 2 TLS ports × 2 addresses.
+    expect(xh).toHaveLength(4);
+    for (const n of xh) {
+      expect(n.protocol).toBe('vless');
+      expect(n.transport.xhttp_mode).toBe('stream-one');
+      expect(n.transport.path?.startsWith('/xv/')).toBe(true);
+      expect(n.security.type).toBe('tls');
+      expect(n.security.alpn).toEqual(['h2']);
+      expect(n.remark).toContain('XHTTP');
+    }
+    expect(nodes.findIndex((n) => n.transport.network === 'xhttp')).toBeGreaterThan(
+      nodes.findLastIndex((n) => n.transport.network === 'ws'));
+    expect(new Set(nodes.map((n) => n.tag)).size).toBe(nodes.length);
+    const uri = plainLinks(xh.slice(0, 1));
+    expect(uri).toContain('type=xhttp');
+    expect(uri).toContain('mode=stream-one');
+    expect(buildEdgeNodes({ cfg: cfg({ xhttp: false }), identity: IDENTITY, workerHost: 'forgeedge.workers.dev', addresses: [] })
+      .some((n) => n.transport.network === 'xhttp')).toBe(false);
   });
 
   test('a plaintext CDN port is offered to VLESS but never to Trojan', () => {

@@ -15,13 +15,8 @@ import { GROUPS } from './fields';
 import { panelScript } from './script';
 
 export function panelHTML(securePath: string, needsSetup: boolean): string {
-  const nav = GROUPS.map(
-    (g, i) =>
-      `<button class="navitem${i === 0 ? ' on' : ''}" data-go="${g.id}">${esc(g.title)}</button>`,
-  ).join('');
-
   return `<!doctype html>
-<html lang="en"><head>
+<html lang="fa" dir="rtl"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ForgeEdge</title>
@@ -146,40 +141,53 @@ details summary::marker{color:var(--mut)}
 .hit{outline:2px solid var(--acc);outline-offset:3px;border-radius:var(--r-ui)}
 #search{max-width:15rem}
 .login{max-width:26rem;margin:3rem auto}
+
+/* RTL: the sidebar sits on the right, the save bar's slide stays centered.
+   In Persian the numbers/URLs are LTR runs — inputs keep their own direction. */
+input[type=text],input[type=password],input[type=number],textarea{direction:ltr;text-align:left}
+.f label,.sw .txt,section h2,section .blurb,.navitem,.stat .k{text-align:right}
+
+/* Simple mode hides anything explicitly marked Advanced. The panes themselves
+   are re-rendered per mode (Simple shows only the Essentials page), so this is a
+   belt-and-braces guard — it must NOT touch the overview's own display boxes,
+   which are .f without a data-path. */
+body.simple [data-adv]{display:none !important}
+body.simple .adv-only{display:none !important}
+/* A mode switch that reads at a glance. */
+#modebar{display:flex;gap:.35rem;background:var(--raised);border:1px solid var(--line);border-radius:999px;padding:.15rem}
+#modebar button{all:unset;cursor:pointer;font-size:.78rem;padding:.25rem .7rem;border-radius:999px;color:var(--mut)}
+#modebar button.on{background:var(--acc);color:var(--acc-fg);font-weight:600}
 </style></head><body>
 
 <header>
   <span class="brand">Forge<span class="dot">Edge</span></span>
   <span class="pill" id="verPill">—</span>
   <span class="grow"></span>
-  <input id="search" type="text" placeholder="Search settings…" hidden>
-  <button class="btn ghost" id="theme" title="Theme">◐</button>
+  <div id="modebar" hidden><button id="mSimple" class="on">ساده</button><button id="mAdv">پیشرفته</button></div>
+  <input id="search" type="text" placeholder="جستجوی تنظیمات…" hidden>
+  <button class="btn ghost" id="theme" title="تم">◐</button>
 </header>
 
 <section class="login" id="login">
-  <h2>${needsSetup ? 'Set an admin password' : 'Sign in'}</h2>
+  <h2>${needsSetup ? 'یک رمز مدیریت بگذار' : 'ورود'}</h2>
   <p class="blurb">${
     needsSetup
-      ? 'No password is set yet. Choose one now — until you do, anyone who learns the secure path can administer this Worker.'
-      : 'The secure path alone does not grant administration.'
+      ? 'هنوز رمزی تنظیم نشده. رمز اول را از ربات بگذار (دکمه 🔑)، یا توکن استقرار را این‌جا وارد کن — بدون آن، دانستن مسیر امن برای گرفتن پنل کافی نیست.'
+      : 'دانستن مسیر امن به‌تنهایی اجازه‌ی مدیریت نمی‌دهد.'
   }</p>
-  <div class="f"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password"></div>
-  <div class="actions"><button class="btn" id="doLogin">${needsSetup ? 'Set password' : 'Sign in'}</button></div>
+  ${needsSetup ? '<div class="f"><label for="tok">توکن استقرار</label><input id="tok" type="password" autocomplete="off"></div>' : ''}
+  <div class="f"><label for="pw">رمز</label><input id="pw" type="password" autocomplete="current-password"></div>
+  <div class="actions"><button class="btn" id="doLogin">${needsSetup ? 'ثبت رمز' : 'ورود'}</button></div>
 </section>
 
 <div class="wrap" id="app" hidden>
-  <nav class="side">
-    <button class="navitem on" data-go="overview">Overview</button>
-    ${nav}
-    <button class="navitem" data-go="tools">Tools</button>
-    <button class="navitem" data-go="expert">Expert</button>
-  </nav>
+  <nav class="side" id="nav"></nav>
   <main id="panes"></main>
 </div>
 
 <div id="savebar"><span id="savecount"></span>
-  <button class="btn ghost" id="discard">Discard</button>
-  <button class="btn" id="save">Save</button></div>
+  <button class="btn ghost" id="discard">لغو</button>
+  <button class="btn" id="save">ذخیره</button></div>
 <div id="toast"></div>
 
 <script>

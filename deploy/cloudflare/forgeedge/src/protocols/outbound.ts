@@ -14,12 +14,33 @@
 
 import { connect } from 'cloudflare:sockets';
 import { safeCloseSocket, safeCloseWebSocket, WS_OPEN, concatBytes } from './ws';
-import { retryTarget, type OutboundOptions } from './retry';
+import { retryTarget, retryTargets, type OutboundOptions } from './retry';
+import { dialHost } from '../common/net';
 
 export type { OutboundOptions };
-export { retryTarget };
+export { retryTarget, retryTargets };
 
 type Log = (msg: string, extra?: string) => void;
+
+/**
+ * The slice of a byte-stream reader this file uses. Declared locally to sidestep
+ * the workerd/bun ambient-type disagreement over `ReadableStreamDefaultReader`
+ * (readMany, and an overloaded getReader that resolves to the BYOB variant).
+ */
+interface SockReader {
+  read(): Promise<{ value?: Uint8Array; done: boolean }>;
+  releaseLock(): void;
+}
+const byteReader = (sock: Socket): SockReader =>
+  sock.readable.getReader() as unknown as SockReader;
+
+/**
+ * How long a single retry candidate has to produce its FIRST inbound byte
+ * before we abandon it and try the next. Public NAT64 gateways either fail the
+ * connect() instantly (fast, no wait) or accept and then hang; this deadline
+ * bounds the hang so one dead gateway costs ~4s, not the ~19s socket timeout.
+ */
+const RETRY_FIRST_BYTE_MS = 4000;
 
 /**
  * Connect, write the first payload, then stream both directions.
@@ -36,7 +57,7 @@ export async function handleTCPOutbound(
   log: Log,
 ): Promise<void> {
   const connectAndWrite = async (addr: string, p: number): Promise<Socket> => {
-    const sock = connect({ hostname: addr, port: p });
+    const sock = connect({ hostname: dialHost(addr), port: p });
     remote.value = sock;
     // When the client disconnects, `sock.closed` rejects with "Network
     // connection lost". That is the normal end of a proxied connection, not an
@@ -51,22 +72,63 @@ export async function handleTCPOutbound(
   };
 
   const retry = async (): Promise<void> => {
-    const target = await retryTarget(address, port, opts);
-    if (!target) {
+    const targets = await retryTargets(address, port, opts);
+    if (targets.length === 0) {
       log('no retry strategy configured; closing');
       ws.close(1011, 'destination unreachable');
       return;
     }
-    log(`direct connection produced no data, retrying via ${target.address}:${target.port}`);
+    // Happy-eyeballs RACE: fire every candidate at once and keep the first that
+    // actually returns bytes; abandon the rest. Public NAT64 gateways vary in
+    // health BY DESTINATION (a gateway that answers instantly for one CF IP can
+    // black-hole another), so walking them one-by-one made a bad-luck ordering
+    // cost 4s per dead gateway — up to ~30s before ChatGPT loaded. Racing turns
+    // that into "as fast as the fastest live gateway". Losing sockets are closed
+    // and their duplicate ClientHellos to the destination simply time out
+    // harmlessly. Only the winner ever writes to the WebSocket.
+    let won = false;
+    const probe = async (t: { address: string; port: number }): Promise<Probe> => {
+      const sock = connect({ hostname: dialHost(t.address), port: t.port });
+      sock.closed.catch(() => {});
+      let reader: SockReader | null = null;
+      try {
+        const writer = sock.writable.getWriter();
+        await writer.write(firstPayload);
+        writer.releaseLock();
+        reader = byteReader(sock);
+        const timer = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('probe timeout')), RETRY_FIRST_BYTE_MS));
+        const { value, done } = await Promise.race([reader.read(), timer]);
+        if (done || !value || value.byteLength === 0) throw new Error('no data');
+        if (won) throw new Error('lost race'); // another candidate already won
+        won = true;
+        log(`retry winner ${t.address}:${t.port}`);
+        return { sock, reader, first: value };
+      } catch (e) {
+        if (reader) { try { reader.releaseLock(); } catch { /* already released */ } }
+        safeCloseSocket(sock);
+        throw e;
+      }
+    };
+
+    let winner: Probe;
     try {
-      const sock = await connectAndWrite(target.address, target.port);
-      sock.closed.catch((e: unknown) => log('retry socket closed', String(e)))
-        .finally(() => safeCloseWebSocket(ws));
-      await pumpToWebSocket(sock, ws, responseHeader, null, log);
-    } catch (e) {
-      log('retry connection failed', String(e));
-      ws.close(1011, 'retry connection failed');
+      winner = await Promise.any(targets.map(probe));
+    } catch {
+      log('all retry targets failed');
+      if (ws.readyState === WS_OPEN) ws.close(1011, 'destination unreachable');
+      return;
     }
+
+    remote.value = winner.sock;
+    try {
+      if (ws.readyState === WS_OPEN) {
+        ws.send(responseHeader ? concatBytes(responseHeader, winner.first) : (winner.first as unknown as ArrayBuffer));
+      }
+    } catch (e) {
+      log('retry first-chunk send failed', String(e));
+    }
+    void pumpReaderToWebSocket(winner.reader, winner.sock, ws, log).finally(() => safeCloseWebSocket(ws));
   };
 
   try {
@@ -125,4 +187,41 @@ export async function pumpToWebSocket(
   }
 
   if (!sawData && retry) await retry();
+}
+
+/**
+ * A won race: the socket that produced the first byte, its reader (with that
+ * first chunk already consumed and returned in `first`), ready to keep pumping.
+ */
+interface Probe {
+  sock: Socket;
+  reader: SockReader;
+  first: Uint8Array;
+}
+
+/**
+ * Continue draining an already-locked socket reader into the WebSocket, after
+ * the race has consumed and forwarded its first chunk. Mirror of the tail of
+ * pumpToWebSocket, but driven from a reader rather than a fresh pipeTo (the
+ * race already holds the reader lock).
+ */
+export async function pumpReaderToWebSocket(
+  reader: SockReader,
+  socket: Socket,
+  ws: WebSocket,
+  log: Log,
+): Promise<void> {
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (ws.readyState !== WS_OPEN) break;
+      if (value && value.byteLength) ws.send(value as unknown as ArrayBuffer);
+    }
+  } catch (e) {
+    log('winner pump exception', String(e));
+  } finally {
+    try { reader.releaseLock(); } catch { /* already released */ }
+    safeCloseSocket(socket);
+  }
 }

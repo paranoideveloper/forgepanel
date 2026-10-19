@@ -55,6 +55,16 @@ export function toNAT64(ipv4: string, prefix: string): string | null {
   return `[${m[1]}${hex[0]}${hex[1]}:${hex[2]}${hex[3]}]`;
 }
 
+/**
+ * The form `connect()` needs for an IPv6 literal. The runtime joins hostname and
+ * port into "host:port", so a bare "2001:db8::1" is unparseable and the dial
+ * fails silently; "[2001:db8::1]" works (it is what the NAT64 path has always
+ * passed). IPv4, domains and already-bracketed literals are returned unchanged.
+ */
+export function dialHost(host: string): string {
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+}
+
 /** Randomly upper-case letters of a hostname — a cheap SNI-casing jitter. */
 export function randomUpperCase(s: string): string {
   let out = '';

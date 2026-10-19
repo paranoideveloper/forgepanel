@@ -19,7 +19,7 @@
 
 import type { Env } from './env';
 import { route } from './router';
-import { loadConfig } from './config/store';
+import { loadConfig, KVReadError } from './config/store';
 import { refreshCleanIPs } from './cleanip/list';
 import { refreshExternalSubs } from './edge/external';
 import { checkForUpdate } from './deploy/cloudflare';
@@ -33,6 +33,12 @@ export default {
     try {
       return await route(request, env);
     } catch (e) {
+      // KV briefly unreadable with no cached copy: say "try again", which clients
+      // do, rather than a 400 that looks like a permanent refusal.
+      if (e instanceof KVReadError) {
+        console.error('[forgeedge] kv unavailable', e.message);
+        return new Response('Service Unavailable', { status: 503, headers: { 'Retry-After': '5' } });
+      }
       // Never leak a stack trace to an unauthenticated caller: on this product,
       // an error page that names the software is a fingerprint.
       console.error('[forgeedge] unhandled', e);
@@ -46,31 +52,50 @@ export default {
    * on the data path.
    */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Each task runs on its own: one failing (a source down, a GitHub rate limit)
+    // used to abort every task after it in the same tick.
+    const task = async (name: string, fn: () => Promise<void>): Promise<void> => {
+      try {
+        await fn();
+      } catch (e) {
+        console.error(`[forgeedge] cron ${name} failed:`, e instanceof Error ? e.message : e);
+      }
+    };
     ctx.waitUntil((async () => {
-      const cfg = await loadConfig(env);
+      let cfg;
+      try {
+        cfg = await loadConfig(env);
+      } catch (e) {
+        console.error('[forgeedge] cron: config unreadable, skipping tick:', e instanceof Error ? e.message : e);
+        return;
+      }
 
-      if (cfg.cleanIPRefresh) {
+      await task('cleanips', async () => {
+        if (!cfg.cleanIPRefresh) return;
         const store = await refreshCleanIPs(env, cfg.cleanIPSources, cfg.cleanIPRandomCount);
         console.log(`[forgeedge] clean IPs refreshed: ${store.entries.length} entries`);
-      }
+      });
 
-      if (cfg.externalSubs.length) {
+      await task('extsubs', async () => {
+        if (!cfg.externalSubs.length) return;
         const store = await refreshExternalSubs(env, cfg.externalSubs);
         console.log(`[forgeedge] external subs merged: ${store.nodes.length} nodes from ${store.sources.length} sources`);
-      }
+      });
 
-      if (cfg.feedPullURL) {
+      await task('feed', async () => {
+        if (!cfg.feedPullURL) return;
         const result = await pullFeed(env, cfg);
         console.log(`[forgeedge] feed pull: ${result.detail}`);
-      }
+      });
 
-      if (cfg.autoUpdateCheck) {
+      await task('update', async () => {
+        if (!cfg.autoUpdateCheck) return;
         const info = await checkForUpdate(cfg.updateRepo, VERSION);
         await putJSON(env, KV_KEYS.updateCheck, info);
         if (info.updateAvailable) {
           console.log(`[forgeedge] update available: ${info.current} → ${info.latest} (${info.releaseURL ?? ''})`);
         }
-      }
+      });
     })());
   },
 };

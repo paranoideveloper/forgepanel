@@ -3,6 +3,7 @@ package edgebot
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/forgepanel/forgepanel/internal/edge"
@@ -14,8 +15,42 @@ type fakeOps struct {
 	config          map[string]map[string]any // per worker name
 	deployErr       error
 	deployRecreated bool
+	daily           int64
+	statusErr       error
+	healResults     map[string]HealOutcome // per worker name; default HealOK
+	healCalls       []string
+	dailyErr        error
 	verifyErr       error
 	warpCount       int
+	// managed mirrors liveOps.BackendManaged: an operator exit pool is configured.
+	managed bool
+	// seedChanged is what SeedDefaults reports as an identity change.
+	seedChanged bool
+	// statusBackend is the BackendMode the fake Worker status reports.
+	statusBackend string
+	// statusEntered/statusBlock, when set, make Status signal entry and then wait
+	// — a stand-in for a slow Cloudflare round-trip.
+	statusEntered chan struct{}
+	statusBlock   chan struct{}
+
+	mu            sync.Mutex
+	updateCalls   []string
+	deployCalls   []string
+	destroyCalls  []string
+	seedCalls     []string
+	passwordCalls []string
+}
+
+func (f *fakeOps) record(list *[]string, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	*list = append(*list, name)
+}
+
+func (f *fakeOps) calls(list *[]string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), (*list)...)
 }
 
 func newFakeOps() *fakeOps {
@@ -33,6 +68,7 @@ func (f *fakeOps) VerifyCreds(_ context.Context, _, account string) (string, err
 }
 
 func (f *fakeOps) Deploy(_ context.Context, _, account, name, domain string) (Deployment, error) {
+	f.record(&f.deployCalls, name)
 	if f.deployErr != nil {
 		return Deployment{}, f.deployErr
 	}
@@ -54,8 +90,14 @@ func (f *fakeOps) Deploy(_ context.Context, _, account, name, domain string) (De
 	return d, nil
 }
 
-func (f *fakeOps) Update(_ context.Context, _, _ string, _ Deployment) error { return nil }
+func (f *fakeOps) Update(_ context.Context, _, _ string, d Deployment) error {
+	f.record(&f.updateCalls, d.Name)
+	return nil
+}
 func (f *fakeOps) Destroy(_ context.Context, _, _ string, d Deployment, _ bool) error {
+	f.record(&f.destroyCalls, d.Name)
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	delete(f.deployed, d.Name)
 	return nil
 }
@@ -63,7 +105,20 @@ func (f *fakeOps) AttachDomain(_ context.Context, _, _ string, _ Deployment, _ s
 	return nil
 }
 func (f *fakeOps) Status(_ context.Context, d Deployment) (*edge.WorkerStatus, error) {
-	st := &edge.WorkerStatus{Version: "1.19.1", Users: 3, BackendMode: "off"}
+	if f.statusEntered != nil {
+		f.statusEntered <- struct{}{}
+	}
+	if f.statusBlock != nil {
+		<-f.statusBlock
+	}
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
+	mode := f.statusBackend
+	if mode == "" {
+		mode = "off"
+	}
+	st := &edge.WorkerStatus{Version: "1.19.1", Users: 3, BackendMode: mode}
 	st.CleanIPs.Count = 5
 	return st, nil
 }
@@ -94,6 +149,36 @@ func (f *fakeOps) ProbeCleanIP(_ context.Context, _ Deployment, target string) (
 func (f *fakeOps) RefreshExternal(_ context.Context, _ Deployment) (int, error) { return 7, nil }
 func (f *fakeOps) RotatePath(_ context.Context, _ Deployment) (string, error) {
 	return "freshpath23456789abcd", nil
+}
+func (f *fakeOps) SeedDefaults(_ context.Context, d Deployment) (bool, error) {
+	f.record(&f.seedCalls, d.Name)
+	return f.seedChanged, nil
+}
+func (f *fakeOps) BackendManaged() bool { return f.managed }
+func (f *fakeOps) Restore(_ context.Context, _, _ string, d Deployment) error {
+	f.record(&f.updateCalls, d.Name)
+	return nil
+}
+func (f *fakeOps) Heal(_ context.Context, _, _ string, d Deployment) (HealOutcome, error) {
+	f.record(&f.healCalls, d.Name)
+	if f.healResults != nil {
+		if out, ok := f.healResults[d.Name]; ok {
+			return out, nil
+		}
+	}
+	return HealOK, nil
+}
+
+func (f *fakeOps) DailyRequests(context.Context, string, string) (int64, error) {
+	if f.dailyErr != nil {
+		return 0, f.dailyErr
+	}
+	return f.daily, nil
+}
+
+func (f *fakeOps) SetPanelPassword(_ context.Context, d Deployment, _ string) error {
+	f.record(&f.passwordCalls, d.Name)
+	return nil
 }
 func (f *fakeOps) Warp(_ context.Context, _ Deployment) (int, error) { return f.warpCount, nil }
 func (f *fakeOps) WarpConf(_ context.Context, _ Deployment) (string, string, error) {
@@ -153,7 +238,7 @@ func TestRouter_AccessRequestAndApproval(t *testing.T) {
 	}
 
 	// Stranger still can't run commands.
-	if !strings.Contains(firstText(send(r, stranger, "/deploy")), "waiting") {
+	if !strings.Contains(firstText(send(r, stranger, "/deploy")), "منتظر") {
 		t.Fatal("pending user should be told they're waiting")
 	}
 
@@ -174,7 +259,7 @@ func TestRouter_AccessRequestAndApproval(t *testing.T) {
 		UserID: stranger, ChatID: stranger, IsCallback: true, CallbackID: "c2",
 		CallbackData: "approve:999",
 	})
-	if !strings.Contains(deny.CallbackAnswer, "Owner") {
+	if !strings.Contains(deny.CallbackAnswer, "مدیر") {
 		t.Fatalf("non-owner approve should be refused, got %q", deny.CallbackAnswer)
 	}
 }
@@ -196,18 +281,18 @@ func TestRouter_MenuNavigation(t *testing.T) {
 	}
 
 	// Tapping "Connect Cloudflare" explains how to get a token.
-	if !strings.Contains(firstText(tapButton(r, 2, "m:cf")), "API Tokens") {
+	if !strings.Contains(firstText(tapButton(r, 2, "m:cf")), "Create Token") {
 		t.Fatal("m:cf should show the token how-to")
 	}
 
 	// Tapping Deploy without creds nudges to connect first (no crash).
 	dep := tapButton(r, 2, "m:deploy")
-	if !strings.Contains(firstText(dep), "connect your Cloudflare") {
+	if !strings.Contains(firstText(dep), "وصل کن") {
 		t.Fatalf("m:deploy without creds: %q", firstText(dep))
 	}
 
 	// A non-approved user's taps are refused.
-	if ans := tapButton(r, 999, "m:list").CallbackAnswer; !strings.Contains(ans, "Not authorized") {
+	if ans := tapButton(r, 999, "m:list").CallbackAnswer; !strings.Contains(ans, "دسترسی نداری") {
 		t.Fatalf("unapproved tap should be refused, got %q", ans)
 	}
 }
@@ -233,7 +318,7 @@ func TestRouter_DeployAndConfigEditor(t *testing.T) {
 
 	// Deploy with an explicit name.
 	res := send(r, 2, "/deploy myedge")
-	if !strings.Contains(firstText(res), "is live") || !strings.Contains(firstText(res), "myedge") {
+	if !strings.Contains(firstText(res), "ساخته") || !strings.Contains(firstText(res), "myedge") {
 		t.Fatalf("deploy reply: %q", firstText(res))
 	}
 	if _, ok := store.Deployment(2, "myedge"); !ok {
@@ -242,7 +327,7 @@ func TestRouter_DeployAndConfigEditor(t *testing.T) {
 
 	// Add a clean IP (name omitted → the single worker is assumed).
 	res = send(r, 2, "/addip 188.114.96.3")
-	if !strings.Contains(firstText(res), "clean IPs 0 → 1") {
+	if !strings.Contains(firstText(res), "آی‌پی تمیز اضافه شد") {
 		t.Fatalf("addip reply: %q", firstText(res))
 	}
 	if got := asStringSlice(ops.config["myedge"]["cleanIPs"]); len(got) != 1 || got[0] != "188.114.96.3" {
@@ -300,7 +385,7 @@ func TestRouter_RequiresCredsBeforeDeploy(t *testing.T) {
 	r, store, _ := harness(t, 1)
 	_ = store.Decide(2, StatusApproved)
 	res := send(r, 2, "/deploy")
-	if !strings.Contains(firstText(res), "Cloudflare credentials first") {
+	if !strings.Contains(firstText(res), "وصل کن") {
 		t.Fatalf("expected a creds prompt, got %q", firstText(res))
 	}
 }
@@ -327,7 +412,7 @@ func TestRouter_DestroyConfirmFlow(t *testing.T) {
 	if _, ok := store.Deployment(2, "gamma"); ok {
 		t.Fatal("deployment not removed from store")
 	}
-	if !strings.Contains(res.CallbackAnswer, "Deleted") {
+	if !strings.Contains(res.CallbackAnswer, "حذف شد") {
 		t.Fatalf("callback answer: %q", res.CallbackAnswer)
 	}
 }
@@ -354,10 +439,10 @@ func TestDeployReplyDoesNotHandOutLinksForAWorkerThatIsNotServing(t *testing.T) 
 	// success. The bot's job is to recognise that specific failure and say
 	// something useful about it — a generic "Deploy failed" would leave someone
 	// retrying the same stuck name forever.
-	if !strings.Contains(text, "not serving") {
+	if !strings.Contains(text, "سرویس نمی") {
 		t.Fatalf("the 1101 case was not distinguished from any other failure:\n%s", text)
 	}
-	if !strings.Contains(text, "different name") {
+	if !strings.Contains(text, "دوباره") {
 		t.Errorf("the reply gives no way forward:\n%s", text)
 	}
 	if !strings.Contains(text, "1101") {
@@ -388,13 +473,114 @@ func TestDeployReplySaysWhenTheWorkerHadToBeRecreated(t *testing.T) {
 	ops.deployRecreated = true
 
 	text := firstText(send(r, 2, "/deploy myedge"))
-	if !strings.Contains(text, "recreated") {
+	if !strings.Contains(text, "دوباره ساخت") {
 		t.Fatalf("a deploy that needed a recreate was reported as a clean success:\n%s", text)
 	}
-	if !strings.Contains(text, "unchanged") {
+	if !strings.Contains(text, "تغییری نکرده") {
 		t.Errorf("the reply does not reassure that the identity survived:\n%s", text)
 	}
 	if !strings.Contains(text, "/sub/") {
 		t.Errorf("a recovered deploy withheld its links:\n%s", text)
 	}
+}
+
+// The bot is button-only: a settings button that needs a value must PROMPT and
+// then consume the user's next plain message — no slash command in sight.
+func TestRouter_ButtonInputFlow_Domain(t *testing.T) {
+	r, store, _ := harness(t, 1)
+	_ = store.Decide(2, StatusApproved)
+	_ = store.SetCreds(2, "tok", "acct")
+	_ = send(r, 2, "/deploy edge1")
+
+	// Tap the domain button: prompts, and arms pending input.
+	dep := tapButton(r, 2, "w:domain:edge1")
+	if !strings.Contains(firstText(dep), "دامنه") {
+		t.Fatalf("domain button should prompt for a hostname: %q", firstText(dep))
+	}
+	if _, ok := r.pending[2]; !ok {
+		t.Fatal("tapping domain should arm pending input")
+	}
+
+	// A plain hostname (no command) is consumed as the domain.
+	res := send(r, 2, "sub.example.com")
+	if !strings.Contains(firstText(res), "sub.example.com") {
+		t.Fatalf("plain hostname should be applied as the domain: %q", firstText(res))
+	}
+	if _, ok := r.pending[2]; ok {
+		t.Fatal("pending should be cleared after consuming the value")
+	}
+}
+
+// Tapping Connect Cloudflare arms the token flow; the next plain message is
+// treated as the token (and its message scrubbed), no /cf typed.
+func TestRouter_ButtonInputFlow_CFToken(t *testing.T) {
+	r, store, _ := harness(t, 1)
+	_ = store.Decide(2, StatusApproved)
+
+	tapButton(r, 2, "m:cf")
+	if r.pending[2] != "cf" {
+		t.Fatalf("m:cf should arm the cf token flow, got %q", r.pending[2])
+	}
+	res := send(r, 2, "some-cloudflare-token")
+	if !res.DeleteIncoming {
+		t.Fatal("the pasted token message must be scrubbed")
+	}
+	if _, _, ok := store.Creds(2); !ok {
+		t.Fatal("the token should have been stored")
+	}
+}
+
+// Renaming is a button → prompt → plain-text label, and it shows everywhere.
+func TestRouter_RenameFlow(t *testing.T) {
+	r, store, _ := harness(t, 1)
+	_ = store.Decide(2, StatusApproved)
+	_ = store.SetCreds(2, "tok", "acct")
+	_ = send(r, 2, "/deploy edge1")
+
+	tapButton(r, 2, "w:rename:edge1")
+	if r.pending[2] != "label:edge1" {
+		t.Fatalf("rename should arm label input, got %q", r.pending[2])
+	}
+	res := send(r, 2, "کانفیگ خونه")
+	if !strings.Contains(firstText(res), "کانفیگ خونه") {
+		t.Fatalf("rename reply should confirm the label: %q", firstText(res))
+	}
+	d, _ := store.Deployment(2, "edge1")
+	if d.DisplayName() != "کانفیگ خونه" {
+		t.Fatalf("DisplayName should be the label, got %q", d.DisplayName())
+	}
+	// The list button now shows the friendly label, not the raw name.
+	list := r.handleList(Incoming{UserID: 2, ChatID: 2})
+	if !hasButtonText(list, "⚙️ کانفیگ خونه") {
+		t.Fatal("list should show the friendly label on the button")
+	}
+}
+
+// The subscription screen shows a real usable link, never the <sub_token> template.
+func TestRouter_SubHasNoPlaceholder(t *testing.T) {
+	r, store, _ := harness(t, 1)
+	_ = store.Decide(2, StatusApproved)
+	_ = store.SetCreds(2, "tok", "acct")
+	_ = send(r, 2, "/deploy edge1")
+	txt := firstText(r.handleSub(context.Background(), Incoming{UserID: 2, ChatID: 2}, nil))
+	if strings.Contains(txt, "<sub_token>") {
+		t.Fatalf("sub screen must not show the <sub_token> placeholder:\n%s", txt)
+	}
+	if !strings.Contains(txt, "/sub/") {
+		t.Fatalf("sub screen must show a real subscription link:\n%s", txt)
+	}
+}
+
+// hasButtonText reports whether any button in the result carries the given text.
+func hasButtonText(res Result, text string) bool {
+	for _, o := range res.Outs {
+		for _, row := range o.Buttons {
+			for _, b := range row {
+				if b.Text == text {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

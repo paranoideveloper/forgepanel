@@ -516,8 +516,16 @@ func TestXrayStreamSettingsTransports(t *testing.T) {
 		{"ws", model.Transport{Network: model.NetWS, Path: "/ws", Host: "cdn.example.com", EarlyData: 2048, EDHeader: "Sec-WebSocket-Protocol"},
 			func(t *testing.T, ss jobj) {
 				ws := sub(t, ss, "wsSettings")
-				if str(t, ws, "path") != "/ws" || num(t, ws, "maxEarlyData") != 2048 || str(t, ws, "earlyDataHeaderName") != "Sec-WebSocket-Protocol" {
-					t.Fatalf("wsSettings = %v", ws)
+				// Client side: Xray-core reads 0-RTT only from `ed=` in the path and
+				// ignores v2fly's maxEarlyData/earlyDataHeaderName.
+				if str(t, ws, "path") != "/ws?ed=2048" {
+					t.Fatalf("wsSettings = %v, want path /ws?ed=2048", ws)
+				}
+				if _, ok := ws["maxEarlyData"]; ok {
+					t.Errorf("client wsSettings still carries maxEarlyData (ignored by Xray): %v", ws)
+				}
+				if str(t, ws, "host") != "cdn.example.com" {
+					t.Errorf("ws host = %v", ws["host"])
 				}
 				if str(t, sub(t, ws, "headers"), "Host") != "cdn.example.com" {
 					t.Errorf("ws headers = %v", ws["headers"])
@@ -787,6 +795,24 @@ func TestXrayRealityOutboundPicksFirstShortID(t *testing.T) {
 	}
 	if str(t, rs, "fingerprint") != "firefox" {
 		t.Errorf("fingerprint = %v, want the explicit one", rs["fingerprint"])
+	}
+}
+
+// The 0-RTT `ed=` belongs in CLIENT paths only. A server inbound's path is what
+// requests are matched against, so it must stay exactly as configured.
+func TestXrayInboundWSPathHasNoEarlyDataQuery(t *testing.T) {
+	n := vlessNode()
+	n.Transport = model.Transport{Network: model.NetWS, Path: "/ws", Host: "cdn.example.com", EarlyData: 2048, EDHeader: "Sec-WebSocket-Protocol"}
+	in, err := XrayInbound(n)
+	if err != nil {
+		t.Fatalf("XrayInbound: %v", err)
+	}
+	ws := sub(t, sub(t, in, "streamSettings"), "wsSettings")
+	if str(t, ws, "path") != "/ws" {
+		t.Fatalf("inbound ws path = %q, want /ws (no ed= on a server)", str(t, ws, "path"))
+	}
+	if num(t, ws, "maxEarlyData") != 2048 {
+		t.Errorf("inbound wsSettings changed: %v", ws)
 	}
 }
 

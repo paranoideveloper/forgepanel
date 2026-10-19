@@ -36,6 +36,7 @@ import { buildServerlessXray, serverlessVariant } from './export/serverless';
 import { buildSmartFragmentXray } from './export/smartfrag';
 import { loadExternalNodes } from './edge/external';
 import type { Node } from './model/node';
+import type { PatternMode } from './export/uri';
 
 export interface SubContext {
   env: Env;
@@ -44,21 +45,34 @@ export interface SubContext {
   host: string;
 }
 
-/** Everything the edge can advertise, in the order clients should see it. */
-export async function assembleNodes(ctx: SubContext, user: FeedUser | null): Promise<OriginTaggedNode[]> {
+/**
+ * Everything the edge can advertise, in the order clients should see it.
+ *
+ * The independent reads — clean IPs, the Worker's own DNS, the feed, external
+ * subscriptions, WARP — run concurrently: they used to run one after another, a
+ * DoH round-trip plus four KV reads end to end on every subscription fetch. The
+ * caller may pass the feed it already read.
+ */
+export async function assembleNodes(
+  ctx: SubContext, user: FeedUser | null, feedIn?: CanonicalFeed,
+): Promise<OriginTaggedNode[]> {
   const { cfg, env } = ctx;
+
+  const [clean, resolved, feed, external, accounts] = await Promise.all([
+    loadCleanIPs(env),
+    // A DoH failure just means fewer addresses, not a broken subscription.
+    resolveDNS(ctx.host, !cfg.enableIPv6, cfg.dohUpstream).catch(() => ({ ipv4: [] as string[], ipv6: [] as string[] })),
+    feedIn ? Promise.resolve(feedIn) : getJSON<CanonicalFeed>(env, KV_KEYS.feed).then((f) => f ?? emptyFeed()),
+    loadExternalNodes(env),
+    getJSON<WarpAccount[]>(env, KV_KEYS.warp).then((a) => a ?? []),
+  ]);
 
   // Addresses to front the edge with: the Worker host itself, its resolved IPs,
   // the refreshed clean-IP list, and any operator CDN fronts.
-  const addresses: string[] = [];
-  const clean = await loadCleanIPs(env);
-  try {
-    const { ipv4, ipv6 } = await resolveDNS(ctx.host, !cfg.enableIPv6, cfg.dohUpstream);
-    addresses.push(...ipv4, ...ipv6.map((ip) => `[${ip}]`));
-  } catch {
-    // A DoH failure just means fewer addresses, not a broken subscription.
-  }
-  addresses.push(...cfg.cleanIPs, ...clean.entries, ...cfg.customCdnAddrs);
+  const addresses: string[] = [
+    ...resolved.ipv4, ...resolved.ipv6.map((ip) => `[${ip}]`),
+    ...cfg.cleanIPs, ...clean.entries, ...cfg.customCdnAddrs,
+  ];
 
   const edge = buildEdgeNodes({
     cfg,
@@ -75,11 +89,9 @@ export async function assembleNodes(ctx: SubContext, user: FeedUser | null): Pro
 
   if (user) out.push(...classify(user.nodes, 'vps'));
 
-  const feed = (await getJSON<CanonicalFeed>(env, KV_KEYS.feed)) ?? emptyFeed();
   if (feed.shared_nodes?.length) out.push(...classify(feed.shared_nodes, 'vps'));
 
   // Configs aggregated from other subscription URLs, cached by the cron.
-  const external = await loadExternalNodes(env);
   if (external.length) out.push(...classify(external, 'external'));
 
   if (cfg.chainProxy) {
@@ -94,7 +106,6 @@ export async function assembleNodes(ctx: SubContext, user: FeedUser | null): Pro
     }
   }
 
-  const accounts = (await getJSON<WarpAccount[]>(env, KV_KEYS.warp)) ?? [];
   if (accounts.length > 0) {
     const plain: Node[] = warpNodes(accounts, cfg.warp, false);
     const pro: Node[] = warpNodes(accounts, cfg.warp, true);
@@ -102,6 +113,15 @@ export async function assembleNodes(ctx: SubContext, user: FeedUser | null): Pro
   }
 
   return out;
+}
+
+/** Reads ?patt=, falling back to the configured default when absent or unknown. */
+export function parsePattern(q: string | null, dflt: PatternMode): PatternMode {
+  const v = (q ?? '').trim().toLowerCase();
+  if (v === 'both' || v === '2') return 'both';
+  if (['1', 'on', 'true', 'yes', 'only', 'patt'].includes(v)) return 'only';
+  if (['0', 'off', 'false', 'no', 'plain'].includes(v)) return 'off';
+  return dflt;
 }
 
 function resolveFormat(url: URL, explicit: string | undefined, ua: string): SubFormat | null {
@@ -176,13 +196,11 @@ export async function handleSubscription(
   // An unknown token yields a VALID but empty subscription rather than a 404,
   // so an attacker cannot enumerate which tokens exist by status code. This
   // mirrors `internal/api/sub.go`.
-  const nodes = user || feed.users.length === 0 ? await assembleNodes(ctx, user) : [];
+  const nodes = user || feed.users.length === 0 ? await assembleNodes(ctx, user, feed) : [];
 
-  // ?patt=1/only → pattern links; ?patt=both → normal + patterned copies.
-  const patt = (url.searchParams.get('patt') ?? '').toLowerCase();
-  const pattern = patt === 'both' || patt === '2' ? 'both'
-    : ['1', 'on', 'true', 'yes', 'only', 'patt'].includes(patt) ? 'only'
-    : 'off';
+  // ?patt=1/only → pattern links; ?patt=both → normal + patterned copies;
+  // ?patt=0/off → plain. Without the parameter, the Worker's own default.
+  const pattern = parsePattern(url.searchParams.get('patt'), ctx.cfg.subPattern ?? 'off');
 
   const rendered = renderSubscription(format, {
     cfg: ctx.cfg,

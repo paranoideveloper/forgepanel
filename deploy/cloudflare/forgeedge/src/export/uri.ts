@@ -6,6 +6,7 @@
 
 import { type Node, type Network } from '../model/node';
 import { normalized } from '../model/normalize';
+import { linkPath } from '../model/earlydata';
 import { Values, b64Std, b64RawURL, goPathEscape, goQueryEscape } from '../common/encoding';
 import { hostPort } from '../common/net';
 import { xhttpExtra } from './xhttpextra';
@@ -28,10 +29,13 @@ export function transportSecurityParams(n: Node, v: Values): void {
   v.set('type', String(t.network));
   switch (t.network) {
     case 'ws':
-    case 'httpupgrade':
-      if (t.path) v.set('path', t.path);
+    case 'httpupgrade': {
+      // linkPath carries ws early data as `ed=` — the only way a link can.
+      const p = linkPath(t);
+      if (p) v.set('path', p);
       if (t.host) v.set('host', t.host);
       break;
+    }
     case 'grpc':
       if (t.service_name) v.set('serviceName', t.service_name);
       v.set('mode', t.multi_mode ? 'multi' : 'gun');
@@ -260,24 +264,50 @@ function tuicURI(n: Node): string {
 }
 
 function wireguardURI(n: Node): string {
+  // Mirrors Go export.wireguardURI. The old order preferred private_key — the
+  // SERVER's key — so every subscriber of a panel-created WireGuard inbound was
+  // handed the server's private key. It also published local_address (unset on
+  // panel nodes) and no routes, so an imported tunnel carried nothing.
   const v = new Values();
   const w = n.wireguard!;
-  const priv = w.private_key || w.peer_private_key || '';
-  v.set('publickey', w.public_key ?? '');
+  // The CLIENT's key, always. private_key is only a fallback for a node parsed
+  // from someone else's client link, where the single key present IS the client's.
+  const priv = w.peer_private_key || w.private_key || '';
+  // The peer the client talks to is the server, so its public key.
+  v.set('publickey', w.public_key || w.peer_public_key || '');
   if (w.pre_shared_key) v.set('presharedkey', w.pre_shared_key);
-  if (w.local_address?.length) v.set('address', w.local_address.join(','));
+  const addr = w.peer_address?.length ? w.peer_address : (w.local_address ?? []);
+  if (addr.length) v.set('address', addr.join(','));
+  // Without routes the tunnel comes up and carries nothing.
+  const allowed = w.allowed_ips?.length ? w.allowed_ips : ['0.0.0.0/0', '::/0'];
+  v.set('allowed_ips', allowed.join(','));
   if ((w.mtu ?? 0) > 0) v.set('mtu', String(w.mtu));
+  if ((w.persistent_keepalive ?? 0) > 0) v.set('keepalive', String(w.persistent_keepalive));
   if (w.reserved?.length === 3) v.set('reserved', `${w.reserved[0]},${w.reserved[1]},${w.reserved[2]}`);
   return `wireguard://${goQueryEscape(priv)}@${hostPort(n.address, n.port)}?${v.encode()}${frag(n.remark)}`;
 }
 
 function brookURI(n: Node): string {
-  const v = new Values();
-  v.set('password', n.password ?? '');
+  // Mirrors Go export.brookURI: the server parameter is named after the MODE,
+  // and for every mode but a plain server its value is a full URL with scheme
+  // and path. A wsserver link built as `server=host:port` cannot connect.
+  let mode = n.brook?.mode || 'server';
   // Go uses net.JoinHostPort here, which always brackets an IPv6 literal.
   const addr = n.address.includes(':') && !n.address.startsWith('[') ? `[${n.address}]` : n.address;
-  v.set('server', `${addr}:${n.port}`);
-  const mode = n.brook?.mode || 'server';
+  const hp = `${addr}:${n.port}`;
+  let path = n.brook?.path || '/ws';
+  if (!path.startsWith('/')) path = '/' + path;
+  const v = new Values();
+  v.set('password', n.password ?? '');
+  switch (mode) {
+    case 'wsserver': v.set('wsserver', `ws://${hp}${path}`); break;
+    case 'wssserver': v.set('wssserver', `wss://${hp}${path}`); break;
+    // quicserver takes no path.
+    case 'quicserver': v.set('quicserver', `quic://${hp}`); break;
+    default: mode = 'server'; v.set('server', hp);
+  }
+  // A client-side setting that only means something on a plain server.
+  if (n.brook?.udp_over_tcp && mode === 'server') v.set('udpovertcp', 'true');
   return `brook://${mode}?${v.encode()}${frag(n.remark)}`;
 }
 

@@ -1,27 +1,72 @@
 import { describe, expect, test } from 'bun:test';
-import { applyPattern, plainLinksMode } from '../src/export/uri';
-import type { Node } from '../src/model/node';
+import { renderXray, xrayPatterned } from '../src/export/subscription';
+import { PATTERN_CS } from '../src/export/uri';
+import { parsePattern } from '../src/sub';
+import { defaultConfig } from '../src/config/schema';
+import { validateConfig } from '../src/config/validate';
 
-describe('unsafe-uTLS pattern', () => {
-  test('applyPattern stamps cs/fm/fp=unsafe on a TLS link, skips non-TLS', () => {
-    const out = applyPattern('vless://u@1.2.3.4:443?security=tls&type=ws&encryption=none#N');
-    const q = new URLSearchParams(out.slice(out.indexOf('?') + 1, out.indexOf('#')));
-    expect(q.get('fp')).toBe('unsafe');
-    expect(q.get('cs')!.split(':').length).toBe(13);
-    expect(q.get('fm')).toContain('"maxSplit":"355"');
-    expect(out.endsWith('#N')).toBe(true);
-    // non-tls + base64 vmess untouched
-    expect(applyPattern('vless://u@1.2.3.4:80?security=none#x')).toBe('vless://u@1.2.3.4:80?security=none#x');
-    expect(applyPattern('vmess://eyABC')).toBe('vmess://eyABC');
+const tlsNode = {
+  remark: 'edge-a', protocol: 'vless', address: 'a.example.com', port: 443,
+  uuid: '11111111-1111-4111-8111-111111111111',
+  transport: { type: 'ws', path: '/x', host: 'a.example.com' },
+  security: { type: 'tls', sni: 'a.example.com', fingerprint: 'chrome' },
+} as any;
+const plainNode = { ...tlsNode, remark: 'edge-80', port: 80, security: { type: 'none' } } as any;
+
+function outbounds(pattern: 'off' | 'only' | 'both') {
+  const doc = JSON.parse(renderXray({
+    cfg: defaultConfig(), title: 't', pattern,
+    nodes: [{ node: tlsNode, origin: 'edge' }, { node: plainNode, origin: 'edge' }],
+  }));
+  return (doc.outbounds as any[]).filter((o) => o.protocol === 'vless');
+}
+
+describe('patterniha', () => {
+  test('?patt= parsing: explicit values win, absent/unknown fall back to the default', () => {
+    expect(parsePattern(null, 'only')).toBe('only');
+    expect(parsePattern('', 'both')).toBe('both');
+    expect(parsePattern('0', 'only')).toBe('off');
+    expect(parsePattern('off', 'both')).toBe('off');
+    expect(parsePattern('1', 'off')).toBe('only');
+    expect(parsePattern('both', 'off')).toBe('both');
+    expect(parsePattern('weird', 'off')).toBe('off');
   });
 
-  test('plainLinksMode: off/only/both', () => {
-    const nodes: Node[] = [{ tag: 'n', remark: 'n', protocol: 'vless', address: '1.2.3.4', port: 443, uuid: 'u',
-      transport: { network: 'ws', path: '/x' }, security: { type: 'tls', server_name: 'a.example' } } as unknown as Node];
-    expect(plainLinksMode(nodes, 'off').includes('fp=unsafe')).toBe(false);
-    expect((plainLinksMode(nodes, 'only').match(/fp=unsafe/g) || []).length).toBe(1);
-    const both = plainLinksMode(nodes, 'both').trim().split('\n');
-    expect(both.length).toBe(2);
-    expect((plainLinksMode(nodes, 'both').match(/fp=unsafe/g) || []).length).toBe(1);
+  test('a patterned TLS outbound carries unsafe fp, the cipher list and the two-stage finalmask', () => {
+    const [o] = outbounds('only');
+    const tls = o.streamSettings.tlsSettings;
+    expect(tls.fingerprint).toBe('unsafe');
+    expect(tls.cipherSuites).toBe(PATTERN_CS);
+    const tcp = o.streamSettings.finalmask.tcp;
+    expect(tcp.length).toBe(2);
+    expect(tcp[0].settings.packets).toBe('tlshello');
+    expect(tcp[1].settings.maxSplit).toBe('355');
+  });
+
+  test('off leaves configs untouched; only replaces TLS ones; both adds tagged copies', () => {
+    const off = outbounds('off');
+    expect(off.length).toBe(2);
+    expect(off.some((o) => o.streamSettings?.tlsSettings?.fingerprint === 'unsafe')).toBe(false);
+
+    const only = outbounds('only');
+    expect(only.length).toBe(2); // the non-TLS one is kept as-is
+    expect(only.filter((o) => o.streamSettings?.tlsSettings?.fingerprint === 'unsafe').length).toBe(1);
+
+    const both = outbounds('both');
+    expect(both.length).toBe(3);
+    const tags = both.map((o) => o.tag);
+    expect(new Set(tags).size).toBe(3);
+    expect(tags.some((t: string) => t.endsWith(' · Patt'))).toBe(true);
+  });
+
+  test('non-TLS outbounds have no patterned form', () => {
+    expect(xrayPatterned({ protocol: 'vless', streamSettings: { security: 'none' } })).toBeNull();
+    expect(xrayPatterned({ protocol: 'vless', streamSettings: { security: 'reality' } })).toBeNull();
+  });
+
+  test('subPattern is validated', () => {
+    const base = { ...defaultConfig(), vlessUUID: '11111111-1111-4111-8111-111111111111', trojanPassword: 'x' };
+    expect(validateConfig({ ...base, subPattern: 'both' })).toEqual([]);
+    expect(validateConfig({ ...base, subPattern: 'yes' as any })).toContain('subPattern must be off, only or both');
   });
 });

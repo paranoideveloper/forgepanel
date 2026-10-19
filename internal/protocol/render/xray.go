@@ -222,11 +222,24 @@ func xrayStream(t model.Transport, sec model.Security, sni string, inbound bool)
 			wsHeaders["Host"] = t.Host
 		}
 		ws := jobj{"path": firstNonEmpty(t.Path, "/")}
-		if t.EarlyData > 0 {
-			ws["maxEarlyData"] = t.EarlyData
-		}
-		if t.EDHeader != "" {
-			ws["earlyDataHeaderName"] = t.EDHeader
+		if inbound {
+			// Server side, rendered exactly as before: Xray detects 0-RTT from the
+			// Sec-WebSocket-Protocol header on its own and ignores these two.
+			if t.EarlyData > 0 {
+				ws["maxEarlyData"] = t.EarlyData
+			}
+			if t.EDHeader != "" {
+				ws["earlyDataHeaderName"] = t.EDHeader
+			}
+		} else {
+			// Client side: Xray-core learns 0-RTT ONLY from `ed=` in the path (and
+			// ignores v2fly's maxEarlyData/earlyDataHeaderName), so early data
+			// rides in the path. `host` is the current field; headers.Host stays
+			// for older clients.
+			ws["path"] = firstNonEmpty(t.LinkPath(), "/")
+			if t.Host != "" {
+				ws["host"] = t.Host
+			}
 		}
 		if len(wsHeaders) > 0 {
 			ws["headers"] = wsHeaders

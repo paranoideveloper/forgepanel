@@ -56,9 +56,20 @@ export interface BackendConfig {
   enabled: boolean;
   /** `https://node.example.com/forgeedge` — the WS endpoint on the user's Xray/sing-box VPS. */
   url: string;
+  /**
+   * A pool of backend endpoints (one per server). When non-empty it replaces
+   * `url`: each client is pinned to one server and fails over to the next.
+   */
+  urls: string[];
+  /** 'sticky' = rendezvous-hash on client IP (even + stable); 'ordered' = as listed. */
+  strategy: 'sticky' | 'ordered';
+  /** Per-server upgrade timeout before trying the next one. */
+  timeoutMs: number;
+  /** Let the runtime splice the backend socket natively instead of a JS pump. */
+  nativeRelay: boolean;
   /** Optional bearer presented to the backend's control endpoints (scan/health). */
   token: string;
-  /** Fall back to edge termination if the backend refuses the upgrade. */
+  /** Fall back to edge termination if every backend refuses. Off = exits only via your servers. */
   fallbackToEdge: boolean;
 }
 
@@ -160,6 +171,18 @@ export interface EdgeConfig {
   // --- obfuscation emitted into client configs ----------------------------
   fragment: FragmentConfig;
   udpNoises: XrayUDPNoise[];
+  /**
+   * What a subscription URL without `?patt=` serves: plain configs, the
+   * patterniha variant (fp=unsafe + cipher suites + two-stage TLS fragment, needs
+   * Xray core >= 26.6.22), or both side by side. `?patt=` always overrides it.
+   */
+  subPattern: 'off' | 'only' | 'both';
+  /**
+   * Also accept and advertise XHTTP (stream-one: one long HTTP/2 POST) next to
+   * WebSocket, for VLESS on the TLS ports. Xray-based clients only; sing-box
+   * and Clash subscriptions skip these entries.
+   */
+  xhttp: boolean;
   enableECH: boolean;
   echServerName: string;
 
@@ -308,22 +331,46 @@ export function defaultConfig(): EdgeConfig {
 
     // proxyIP/NAT64 is the escape hatch for the CF→CF refusal — a Worker's
     // connect() to a Cloudflare IP is refused, so Cloudflare-hosted destinations
-    // are otherwise unreachable through the edge. It stays OFF by default on
-    // purpose: measured live, the public NAT64 gateways below answer only ~25%
-    // of the time and hang ~19s (a socket timeout) the rest, which is worse for
-    // the user than a fast failure. Turn it on when you have a RELIABLE gateway
-    // or, better, point `proxyIPs` at an SNI-routing relay you run on your own
-    // fleet (`proxyIPMode: 'proxyip'`). When NAT64 IS enabled the retry uses the
-    // FIRST prefix, so the list is ordered best-first.
-    proxyIPMode: 'off',
+    // (ChatGPT, Railway, Discord, a large slice of the modern web) are otherwise
+    // unreachable through the edge and the tunnel just drops them.
+    //
+    // NAT64 is on by DEFAULT here because it is the only fix that needs no
+    // server of your own: the Worker dials an IPv6 literal that a PUBLIC NAT64
+    // gateway translates back to the real IPv4. The old objection — a single
+    // gateway answers ~25% of the time and hangs ~19s otherwise — no longer
+    // applies: the retry now fans the destination across ALL prefixes below and
+    // WALKS them, keeping whichever returns bytes first and abandoning a silent
+    // gateway after a short first-byte deadline (see outbound.ts). A dead
+    // gateway costs ~4s, not 19s; a live one wins. Which gateway is live depends
+    // on the Worker's own edge location, so the list is deliberately broad.
+    //
+    // For rock-solid reliability, still prefer an SNI-routing relay you run
+    // yourself: set `proxyIPMode: 'proxyip'` and `proxyIPs: ['<host>:<port>']`.
+    proxyIPMode: 'nat64',
     proxyIPs: [],
-    nat64Prefixes: ['[2602:fc59:11:64::]', '[2602:fc59:b0:64::]', '[2a02:898:146:64::]'],
-    backend: { enabled: false, url: '', token: '', fallbackToEdge: true },
+    nat64Prefixes: [
+      '[2a01:4f9:c010:3f02:64::]', // verified reachable 2026-09-18
+      '[2602:fc59:11:64::]',
+      '[2602:fc59:b0:64::]',
+      '[2a00:1098:2b::]',
+      '[2a00:1098:2c::]',
+      '[2a09:11c0:f1:bbf0::]',
+      '[2a02:898:146:64::]',
+    ],
+    backend: {
+      // nativeRelay on by default: measured live (2026-10-01, same backend,
+      // interleaved) 0.524 s vs 0.601 s per new connection against the JS pump,
+      // equal throughput, and near-zero Worker CPU per frame.
+      enabled: false, url: '', urls: [], strategy: 'sticky', timeoutMs: 4000,
+      nativeRelay: true, token: '', fallbackToEdge: true,
+    },
     limits: { ...DEFAULT_LIMITS },
     chainProxy: '',
 
     fragment: { ...DEFAULT_FRAGMENT },
     udpNoises: [{ type: 'rand', packet: '50-100', delay: '1-5', count: 5 }],
+    subPattern: 'off',
+    xhttp: true,
     enableECH: false,
     echServerName: '',
 

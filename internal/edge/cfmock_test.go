@@ -57,7 +57,7 @@ func newCFMock(t *testing.T) *cfMock {
 		Scripts:  map[string]ScriptInfo{}, KV: map[string]KVNamespace{},
 		D1: map[string]D1Database{}, Domains: map[string][]string{},
 		SubEnabled: map[string]bool{}, Schedules: map[string][]string{},
-		Deny:       map[string]apiMessage{}, DenyStatus: map[string]int{},
+		Deny: map[string]apiMessage{}, DenyStatus: map[string]int{},
 		Subdomain: "acme",
 	}
 	m.server = httptest.NewServer(http.HandlerFunc(m.handle))

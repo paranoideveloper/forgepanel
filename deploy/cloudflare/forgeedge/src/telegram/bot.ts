@@ -69,10 +69,13 @@ export async function handleTelegram(request: Request, ctx: TelegramContext): Pr
   const msg = update.message;
   if (!msg?.text) return new Response('ok');
 
-  // Owner-only, checked before anything else is read from the message.
+  // Owner-only, checked before anything else is read from the message — and only
+  // in the owner's private chat: the replies carry the secure path, which posted
+  // in a group would be read by every member.
   if (String(msg.from?.id ?? '') !== String(cfg.telegramUserID)) {
     return new Response('ok');
   }
+  if (msg.chat.id !== msg.from?.id) return new Response('ok');
 
   const token = cfg.telegramBotToken;
   const chat = msg.chat.id;
@@ -117,7 +120,15 @@ export async function handleTelegram(request: Request, ctx: TelegramContext): Pr
 
     case '/rotate': {
       const fresh = await ctx.rotateSecurePath();
-      await send(token, chat, `New panel URL:\n${ctx.origin}/${fresh}/panel\n\nEvery previous URL, including every subscription, is now dead.`);
+      // This webhook lives under the secure path too: point Telegram at the new
+      // one, or the bot goes silent after its own /rotate.
+      const hook = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: `${ctx.origin}/${fresh}/telegram`, allowed_updates: ['message'] }),
+      }).then((r) => r.ok).catch(() => false);
+      await send(token, chat, `New panel URL:\n${ctx.origin}/${fresh}/panel\n\nEvery previous URL, including every subscription, is now dead.` +
+        (hook ? '' : '\n\n⚠️ Could not move this bot\'s webhook; set it to ' + `${ctx.origin}/${fresh}/telegram`));
       break;
     }
 

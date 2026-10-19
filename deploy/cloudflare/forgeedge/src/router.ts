@@ -17,10 +17,11 @@
 import type { Env } from './env';
 import { HttpStatus, respond, timingSafeEqual } from './common/http';
 import { loadConfig, loadSecrets, rotateSecurePath } from './config/store';
-import { setRuntime } from './config/runtime';
+import { setRuntime, setRuntimeConfig } from './config/runtime';
 import { matchSecurePath } from './auth';
-import { vlessOverWS } from './protocols/vless';
-import { trojanOverWS } from './protocols/trojan';
+import { vlessOverWS, vlessOverSocket } from './protocols/vless';
+import { trojanOverWS, trojanOverSocket } from './protocols/trojan';
+import { xhttpSession, xhttpToBackend } from './protocols/xhttp';
 import { forwardToBackend } from './protocols/backend';
 import { admitIP, releaseConnection } from './protocols/limits';
 import type { OutboundOptions } from './protocols/outbound';
@@ -47,10 +48,14 @@ async function decoy(request: Request, fallbackHost: string): Promise<Response> 
   url.hostname = fallbackHost;
   url.protocol = 'https:';
   url.port = '';
+  // The panel's session cookie and the machine bearer belong to this Worker;
+  // forwarding them would hand them to the third-party site behind the decoy.
+  const headers = new Headers(request.headers);
+  for (const h of ['Cookie', 'Authorization', 'CF-Connecting-IP', 'X-Real-IP', 'X-Forwarded-For']) headers.delete(h);
   try {
     return await fetch(new Request(url.toString(), {
       method: request.method,
-      headers: request.headers,
+      headers,
       body: request.body,
       redirect: 'manual',
     }));
@@ -61,8 +66,12 @@ async function decoy(request: Request, fallbackHost: string): Promise<Response> 
 
 export async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
-  const [cfg, secrets] = await Promise.all([loadConfig(env), loadSecrets(env)]);
-  setRuntime(cfg, secrets);
+  const cfg = await loadConfig(env);
+  // Secrets are a control-path concern only. Every proxied connection is a
+  // WebSocket upgrade, so not loading them here keeps the data path to the one
+  // (cached) config read.
+  const isUpgrade = request.headers.get('Upgrade')?.toLowerCase() === 'websocket';
+  if (isUpgrade) setRuntimeConfig(cfg);
 
   const outbound: OutboundOptions = {
     proxyIPMode: cfg.proxyIPMode,
@@ -72,13 +81,15 @@ export async function route(request: Request, env: Env): Promise<Response> {
   };
 
   // --- 1. data path -------------------------------------------------------
-  if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+  if (isUpgrade) {
     // Backend Mode short-circuits everything: the Worker relays the upgrade to
     // the operator's VPS, which has real UDP and the full protocol matrix.
-    if (cfg.backend.enabled && cfg.backend.url) {
+    if (cfg.backend.enabled && (cfg.backend.url || (cfg.backend.urls ?? []).length)) {
       const result = await forwardToBackend(request, cfg.backend);
+      // Strict (fallbackToEdge off): the answer is the backend's or nothing —
+      // traffic never exits from a Cloudflare IP.
       if (result.ok || !cfg.backend.fallbackToEdge) return result.response;
-      console.log('[forgeedge] backend refused the upgrade; terminating at the edge');
+      console.log('[forgeedge] every backend refused the upgrade; terminating at the edge');
     }
 
     const kind = url.pathname.split('/').filter(Boolean)[0];
@@ -111,7 +122,39 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
   }
 
+  // --- 1b. XHTTP stream-one data path --------------------------------------
+  // A POST to /xv/… (VLESS) or /xt/… (Trojan). Same exit rules as WebSocket:
+  // Backend Mode first, strict means the backend's answer or nothing.
+  if (!isUpgrade && request.method === 'POST' && cfg.xhttp !== false) {
+    const kind = url.pathname.split('/').filter(Boolean)[0];
+    if (kind === 'xv' || kind === 'xt') {
+      setRuntimeConfig(cfg);
+      if (cfg.backend.enabled && (cfg.backend.url || (cfg.backend.urls ?? []).length)) {
+        const result = await xhttpToBackend(request, cfg.backend);
+        if (result.ok || !cfg.backend.fallbackToEdge) return result.response;
+      }
+      const admit = admitIP(request.headers.get('CF-Connecting-IP') ?? '', cfg.limits);
+      if (!admit.ok) return decoy(request, cfg.fallbackHost);
+      try {
+        return xhttpSession(request, (sock) => {
+          if (kind === 'xv') {
+            vlessOverSocket(sock, '', {
+              uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle,
+            });
+          } else {
+            trojanOverSocket(sock, '', { password: cfg.trojanPassword, outbound, handle: admit.handle });
+          }
+        });
+      } catch (e) {
+        releaseConnection(admit.handle);
+        throw e;
+      }
+    }
+  }
+
   // --- 2. control path ----------------------------------------------------
+  const secrets = await loadSecrets(env);
+  setRuntime(cfg, secrets);
   const segments = matchSecurePath(url.pathname, secrets.securePath);
   if (!segments) return decoy(request, cfg.fallbackHost);
 

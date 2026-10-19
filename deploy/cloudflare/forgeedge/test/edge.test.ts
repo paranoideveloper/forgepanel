@@ -20,7 +20,7 @@ import {
 } from '../src/cleanip/list';
 import { validateConfig } from '../src/config/validate';
 import { defaultConfig, DEFAULT_WARP, type EdgeConfig } from '../src/config/schema';
-import { retryTarget } from '../src/protocols/retry';
+import { retryTarget, retryTargets, MAX_RETRY_CANDIDATES } from '../src/protocols/retry';
 import { nodeURI } from '../src/export/uri';
 import { singboxOutbound } from '../src/export/singbox';
 
@@ -88,6 +88,43 @@ describe('outbound retry strategy', () => {
       const t = await retryTarget('1.2.3.4', 443, { ...base, proxyIPMode: 'nat64', nat64Prefixes: prefixes });
       expect(t).toEqual({ address: '[2602:fc59:11:64::0102:0304]', port: 443 });
     }
+  });
+});
+
+describe('outbound retry — multiple candidates (happy-eyeballs walk)', () => {
+  const base = { proxyIPs: [], nat64Prefixes: [] as string[], dohUpstream: '' };
+
+  test('mode "off" yields an empty candidate list', async () => {
+    expect(await retryTargets('example.com', 443, { ...base, proxyIPMode: 'off' })).toEqual([]);
+  });
+
+  test('mode "proxyip" lists every configured relay in order, carrying ports', async () => {
+    const t = await retryTargets('example.com', 443, {
+      ...base, proxyIPMode: 'proxyip', proxyIPs: ['a.example.com:8443', 'b.example.com'],
+    });
+    expect(t).toEqual([
+      { address: 'a.example.com', port: 8443 },
+      { address: 'b.example.com', port: 443 },
+    ]);
+  });
+
+  test('mode "nat64" fans an IPv4 destination across EVERY prefix (no DNS needed)', async () => {
+    const prefixes = ['[2602:fc59:11:64::]', '[2602:fc59:b0:64::]'];
+    const t = await retryTargets('1.2.3.4', 443, { ...base, proxyIPMode: 'nat64', nat64Prefixes: prefixes });
+    expect(t).toEqual([
+      { address: '[2602:fc59:11:64::0102:0304]', port: 443 },
+      { address: '[2602:fc59:b0:64::0102:0304]', port: 443 },
+    ]);
+  });
+
+  test('candidate list is capped so a long prefix list cannot stall the walk', async () => {
+    const prefixes = Array.from({ length: 20 }, (_, i) => `[2602:fc59:${i}:64::]`);
+    const t = await retryTargets('1.2.3.4', 443, { ...base, proxyIPMode: 'nat64', nat64Prefixes: prefixes });
+    expect(t.length).toBe(MAX_RETRY_CANDIDATES);
+  });
+
+  test('nat64 with no prefixes yields an empty list', async () => {
+    expect(await retryTargets('1.2.3.4', 443, { ...base, proxyIPMode: 'nat64' })).toEqual([]);
   });
 });
 
@@ -294,14 +331,28 @@ describe('config validation', () => {
 
   test('backend mode requires a usable URL', () => {
     expect(validateConfig({
-      ...base(), backend: { enabled: true, url: '', token: '', fallbackToEdge: true },
+      ...base(), backend: { ...base().backend, enabled: true, url: '' },
     }).join(' ')).toContain('backend.url');
     expect(validateConfig({
-      ...base(), backend: { enabled: true, url: 'ftp://x', token: '', fallbackToEdge: true },
+      ...base(), backend: { ...base().backend, enabled: true, url: 'ftp://x' },
     }).join(' ')).toContain('backend.url');
     expect(validateConfig({
-      ...base(), backend: { enabled: true, url: 'wss://vps.example/ws', token: '', fallbackToEdge: true },
+      ...base(), backend: { ...base().backend, enabled: true, url: 'wss://vps.example/ws' },
     })).toEqual([]);
+  });
+
+  test('a backend pool is validated server by server', () => {
+    const pool = ['wss://be3.example/fe', 'wss://be4.example/fe'];
+    expect(validateConfig({ ...base(), backend: { ...base().backend, enabled: true, urls: pool } })).toEqual([]);
+    expect(validateConfig({
+      ...base(), backend: { ...base().backend, enabled: true, urls: [...pool, 'nonsense'] },
+    }).join(' ')).toContain('nonsense');
+    expect(validateConfig({
+      ...base(), backend: { ...base().backend, enabled: true, urls: pool, timeoutMs: 50 },
+    }).join(' ')).toContain('timeoutMs');
+    expect(validateConfig({
+      ...base(), backend: { ...base().backend, enabled: true, urls: pool, strategy: 'random' as never },
+    }).join(' ')).toContain('strategy');
   });
 
   test('a retry mode with nothing configured is rejected, not silently inert', () => {
@@ -320,5 +371,42 @@ describe('config validation', () => {
       ...base(), vlessUUID: 'bad', ports: [1234], cleanIPs: ['<x>'], chainProxy: 'junk',
     });
     expect(errs.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('decoy hygiene', () => {
+  test('the decoy never forwards the panel session or bearer to the fallback site', async () => {
+    const { route } = await import('../src/router');
+    const seen: Headers[] = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (req: Request) => { seen.push(new Headers(req.headers)); return new Response('site'); }) as typeof fetch;
+    try {
+      const kv = new Map<string, string>();
+      const env = { KV: { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, v: string) => { kv.set(k, v); } } } as any;
+      const { loadConfig, saveConfig } = await import('../src/config/store');
+      const cfg = await loadConfig(env);
+      cfg.fallbackHost = 'example.org';
+      await saveConfig(env, cfg);
+      await route(new Request('https://w.example/some/unknown/path', {
+        headers: { Cookie: 'fe_session=SECRET', Authorization: 'Bearer SECRET2', 'CF-Connecting-IP': '203.0.113.5', Accept: 'text/html' },
+      }), env);
+    } finally {
+      globalThis.fetch = orig;
+    }
+    expect(seen.length).toBe(1);
+    expect(seen[0].get('Cookie')).toBeNull();
+    expect(seen[0].get('Authorization')).toBeNull();
+    expect(seen[0].get('CF-Connecting-IP')).toBeNull();
+    expect(seen[0].get('Accept')).toBe('text/html');
+  });
+});
+
+describe('dialHost', () => {
+  test('brackets bare IPv6 literals only', async () => {
+    const { dialHost } = await import('../src/common/net');
+    expect(dialHost('2001:db8::1')).toBe('[2001:db8::1]');
+    expect(dialHost('[2001:db8::1]')).toBe('[2001:db8::1]');
+    expect(dialHost('1.2.3.4')).toBe('1.2.3.4');
+    expect(dialHost('example.com')).toBe('example.com');
   });
 });

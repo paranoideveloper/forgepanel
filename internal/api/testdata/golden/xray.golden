@@ -48,6 +48,7 @@
           "headers": {
             "Host": "a.example.com"
           },
+          "host": "a.example.com",
           "path": "/ws"
         }
       },

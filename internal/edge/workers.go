@@ -93,8 +93,17 @@ func (c *Client) GetScript(ctx context.Context, name string) (*ScriptInfo, error
 }
 
 // ScriptExists reports whether a Worker with this name is already deployed.
+//
+// It reads the script's settings, which are JSON on every account type. The
+// script GET itself answers with the uploaded multipart body for an existing
+// Worker, which the JSON transport rejects — so asking "does it exist?" that
+// way failed precisely when the answer was yes.
 func (c *Client) ScriptExists(ctx context.Context, name string) (bool, error) {
-	_, err := c.GetScript(ctx, name)
+	if err := c.requireAccount("get-script"); err != nil {
+		return false, err
+	}
+	_, err := c.do(ctx, http.MethodGet, c.acctPath("workers", "scripts", name, "settings"), nil, nil,
+		"get-script", ScopeWorkersScripts)
 	if err == nil {
 		return true, nil
 	}

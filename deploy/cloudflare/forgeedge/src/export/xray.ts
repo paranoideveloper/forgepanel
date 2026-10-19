@@ -6,6 +6,7 @@
 
 import { type Node, type Network, sni, usesTransport } from '../model/node';
 import { normalized } from '../model/normalize';
+import { linkPath } from '../model/earlydata';
 import type { JSONValue } from './gojson';
 
 export type JObj = Record<string, JSONValue>;
@@ -105,9 +106,11 @@ export function xrayStreamSettings(n: Node): JObj | null {
     case 'ws': {
       const wsHeaders: JObj = {};
       if (t.host) wsHeaders.Host = t.host;
-      const ws: JObj = { path: firstNonEmpty(t.path, '/') };
-      if ((t.early_data ?? 0) > 0) ws.maxEarlyData = t.early_data!;
-      if (t.ed_header) ws.earlyDataHeaderName = t.ed_header;
+      // Xray-core learns 0-RTT ONLY from `ed=` in the path (it ignores v2fly's
+      // maxEarlyData/earlyDataHeaderName). `host` is the current field;
+      // headers.Host stays for older clients. Mirrors Go render.xrayStream.
+      const ws: JObj = { path: firstNonEmpty(linkPath(t), '/') };
+      if (t.host) ws.host = t.host;
       if (Object.keys(wsHeaders).length > 0) ws.headers = wsHeaders;
       ss.wsSettings = ws;
       break;

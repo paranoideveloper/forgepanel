@@ -32,6 +32,11 @@ const (
 	StatusApproved Status = "approved" // may bring creds and deploy
 	StatusRevoked  Status = "revoked"  // was approved, then cut off
 	StatusDenied   Status = "denied"   // request refused
+	// StatusSuspended is the channel gate's cut-off (the user left the channel),
+	// distinct from the owner's StatusRevoked: only a suspension is lifted
+	// automatically when the user rejoins. An owner decision is never undone by
+	// channel membership.
+	StatusSuspended Status = "suspended"
 )
 
 // Deployment is one Worker a user owns. FeedPushToken is the machine credential
@@ -39,6 +44,7 @@ const (
 // rotate, WARP), so the Worker's admin password is never needed here.
 type Deployment struct {
 	Name          string `json:"name"`
+	Label         string `json:"label,omitempty"` // friendly name the user picks; falls back to Name
 	Origin        string `json:"origin"`
 	SecurePath    string `json:"secure_path"`
 	FeedPushToken string `json:"feed_push_token"`
@@ -53,13 +59,22 @@ type Deployment struct {
 	Recreated bool `json:"-"`
 }
 
+// DisplayName is what the user sees — their chosen label, or the raw Worker name
+// when they haven't renamed it. The raw Name is always the Cloudflare identifier.
+func (d Deployment) DisplayName() string {
+	if d.Label != "" {
+		return d.Label
+	}
+	return d.Name
+}
+
 // PanelURL is the Worker's own admin page (for a human, not the bot).
 func (d Deployment) PanelURL() string { return d.Origin + "/" + d.SecurePath + "/panel" }
 
 // SubTemplate is the subscription URL with a placeholder for the token.
 func (d Deployment) SubTemplate() string { return d.Origin + "/" + d.SecurePath + "/sub/<sub_token>" }
 
-// SharedSub is the tokenless (free-config) subscription.
+// SharedSub is the ready-to-use tokenless subscription (all configs, no token).
 func (d Deployment) SharedSub() string { return d.Origin + "/" + d.SecurePath + "/sub/" }
 
 // ImportPage is the human-facing share page with scannable QR codes.
@@ -176,7 +191,13 @@ func (s *Store) load() error {
 		return fmt.Errorf("edgebot: read state: %w", err)
 	}
 	if len(blob) == 0 {
-		return nil
+		// Truncated by a crash. Never treat it as a fresh store: Open would save
+		// that, wiping every user. Fall back to the last good copy.
+		bak, berr := os.ReadFile(s.path + ".bak")
+		if berr != nil || len(bak) == 0 {
+			return fmt.Errorf("edgebot: state file %s is empty and there is no backup — refusing to start with an empty store", s.path)
+		}
+		blob = bak
 	}
 	plain, err := s.decrypt(blob)
 	if err != nil {
@@ -201,10 +222,34 @@ func (s *Store) save() error {
 		return err
 	}
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, blob, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if _, err := f.Write(blob); err != nil {
+		f.Close()
+		return err
+	}
+	// fsync before the rename, or a crash can leave a renamed but empty file.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	// Keep the previous good copy for recovery.
+	if prev, err := os.ReadFile(s.path); err == nil && len(prev) > 0 {
+		_ = os.WriteFile(s.path+".bak", prev, 0o600)
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(s.path)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
 }
 
 func (s *Store) gcm() (cipher.AEAD, error) {
@@ -257,7 +302,31 @@ func (s *Store) Lookup(id int64) (User, bool) {
 	if u == nil {
 		return User{}, false
 	}
-	return *u, true
+	return copyUser(u), true
+}
+
+// copyUser returns a User whose Deployments slice does not alias the store's:
+// callers iterate it while Add/Update/RemoveDeployment mutate the store's array
+// in place, which could skip or repeat a Worker.
+func copyUser(u *User) User {
+	c := *u
+	c.Deployments = append([]Deployment(nil), u.Deployments...)
+	return c
+}
+
+// Transition moves a user from one status to another only if they are
+// currently in `from` — an atomic compare-and-set, so a burst of concurrent
+// updates triggers a takedown or a restore exactly once.
+func (s *Store) Transition(id int64, from, to Status) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.state.Users[id]
+	if u == nil || u.Status != from {
+		return false
+	}
+	u.Status = to
+	u.DecidedAt = now()
+	return s.save() == nil
 }
 
 // IsApproved reports whether id may use the bot (the owner always may).
@@ -329,6 +398,27 @@ func (s *Store) Decide(id int64, status Status) error {
 	return s.save()
 }
 
+// Authorize upserts an approved row for a user, refreshing their display name.
+// The membership gate uses it to grant access without the manual approve step.
+func (s *Store) Authorize(id int64, username, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.state.Users[id]
+	if u == nil {
+		u = &User{ID: id, RequestedAt: now()}
+		s.state.Users[id] = u
+	}
+	if username != "" {
+		u.Username = username
+	}
+	if name != "" {
+		u.Name = name
+	}
+	u.Status = StatusApproved
+	u.DecidedAt = now()
+	return s.save()
+}
+
 // SetCreds stores a user's Cloudflare credentials.
 func (s *Store) SetCreds(id int64, token, account string) error {
 	s.mu.Lock()
@@ -359,7 +449,7 @@ func (s *Store) ListUsers() []User {
 	defer s.mu.Unlock()
 	out := make([]User, 0, len(s.state.Users))
 	for _, u := range s.state.Users {
-		out = append(out, *u)
+		out = append(out, copyUser(u))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Status != out[j].Status {

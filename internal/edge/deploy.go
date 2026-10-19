@@ -11,6 +11,13 @@ import (
 
 // DeploySpec is one deploy or update.
 type DeploySpec struct {
+	// RequireExisting makes an Update fail when the Worker is not in the
+	// account, instead of creating it. A caller that manages Workers for many
+	// people sets it: an update aimed at the wrong account (a user who switched
+	// Cloudflare accounts) otherwise creates a fresh KV namespace and a brand-new
+	// Worker under the old name — a stray copy, reported as success.
+	RequireExisting bool
+
 	Name   string
 	Target string // workers (default) | pages
 	// SecurePath is passed in as a plain-text binding rather than scraped back
@@ -112,7 +119,18 @@ func Deploy(ctx context.Context, c *Client, spec DeploySpec) (*DeployResult, err
 		spec.FeedPushToken = t
 	}
 
-	// 2. Refuse to clobber an existing Worker.
+	// 2. Refuse to clobber an existing Worker — and, when asked, refuse to
+	// "update" one that is not there (see RequireExisting).
+	if spec.Update && spec.RequireExisting {
+		exists, err := c.ScriptExists(ctx, spec.Name)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, &Error{Op: "edge-deploy", Kind: KindNotFound,
+				Message: "there is no Worker named " + spec.Name + " in this Cloudflare account — it may have been deleted, or it lives in a different account than the connected token"}
+		}
+	}
 	if !spec.Update {
 		exists, err := c.ScriptExists(ctx, spec.Name)
 		if err != nil {
@@ -276,25 +294,40 @@ func verifyAndHeal(ctx context.Context, c *Client, spec DeploySpec, origin, kvID
 		return health, &ErrWorkerUnhealthy{Health: health, Name: spec.Name}
 	}
 
-	// One recreate attempt, then report honestly rather than looping.
-	if err := c.DeleteScript(ctx, spec.Name); err != nil {
-		health.Detail = "the Worker threw an exception and could not be recreated: " + err.Error()
-		return health, &ErrWorkerUnhealthy{Health: health, Name: spec.Name}
-	}
-	if err := c.UploadScript(ctx, UploadSpec{
-		Name: spec.Name, Script: spec.Bundle, Bindings: bindings,
-	}); err != nil {
-		health.Detail = "the Worker threw an exception and the re-upload failed: " + err.Error()
-		return health, &ErrWorkerUnhealthy{Health: health, Name: spec.Name}
-	}
-	if err := c.EnableSubdomain(ctx, spec.Name); err != nil {
-		health.Detail = "the Worker was recreated but could not be published: " + err.Error()
-		return health, &ErrWorkerUnhealthy{Health: health, Name: spec.Name}
-	}
+	// Recreate up to maxRecreates times. One delete+re-upload usually clears a
+	// stuck isolate, but not always — the same script name can land on another
+	// bad isolate, so a second pass is sometimes what actually recovers it.
+	// Each pass keeps KV, so the Worker's identity and URLs survive throughout.
+	const maxRecreates = 2
+	after := health
+	for attempt := 1; attempt <= maxRecreates; attempt++ {
+		if err := c.DeleteScript(ctx, spec.Name); err != nil {
+			after.Detail = "the Worker threw an exception and could not be recreated: " + err.Error()
+			return after, &ErrWorkerUnhealthy{Health: after, Name: spec.Name}
+		}
+		if err := c.UploadScript(ctx, UploadSpec{
+			Name: spec.Name, Script: spec.Bundle, Bindings: bindings,
+		}); err != nil {
+			after.Detail = "the Worker threw an exception and the re-upload failed: " + err.Error()
+			return after, &ErrWorkerUnhealthy{Health: after, Name: spec.Name}
+		}
+		if err := c.EnableSubdomain(ctx, spec.Name); err != nil {
+			after.Detail = "the Worker was recreated but could not be published: " + err.Error()
+			return after, &ErrWorkerUnhealthy{Health: after, Name: spec.Name}
+		}
 
-	after := VerifyWorker(ctx, origin, spec.SecurePath, spec.Verify)
-	after.Attempts += health.Attempts
-	after.Recreated = true
+		probe := VerifyWorker(ctx, origin, spec.SecurePath, spec.Verify)
+		after.Attempts += probe.Attempts
+		after.Status = probe.Status
+		after.Detail = probe.Detail
+		after.Threw = probe.Threw
+		after.OK = probe.OK
+		after.Recreated = true
+		if probe.OK || !probe.Threw {
+			// Recovered, or failing some other way a further delete won't fix.
+			break
+		}
+	}
 	if after.OK {
 		return after, nil
 	}

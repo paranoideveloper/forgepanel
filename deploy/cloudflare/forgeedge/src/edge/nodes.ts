@@ -27,7 +27,7 @@ export interface EdgeIdentity {
  * segment only, so the digest is decoration for DPI — and that is deliberate:
  * making it stable is worth more to users than making it random.
  */
-export function wsPath(kind: 'vl' | 'tr', salt: string, subject: string): string {
+export function wsPath(kind: 'vl' | 'tr' | 'xv' | 'xt', salt: string, subject: string): string {
   const digest = sha256Hex(`${salt}|${subject}|${kind}`).slice(0, 24);
   return `/${kind}/${digest}`;
 }
@@ -61,8 +61,9 @@ function addressKind(cfg: EdgeConfig, address: string): string {
 /** Human-readable remark; also the node tag, which is what url-test groups key on. */
 export function edgeRemark(
   cfg: EdgeConfig, index: number, protocol: Protocol, address: string, port: number, isCustomDomain: boolean,
+  xhttp = false,
 ): string {
-  const proto = protocol === 'vless' ? 'VLESS' : 'Trojan';
+  const proto = (protocol === 'vless' ? 'VLESS' : 'Trojan') + (xhttp ? ' XHTTP' : '');
   const custom = isCustomDomain ? 'D ' : '';
   const cdn = cfg.customCdnAddrs.includes(address) ? 'C ' : '';
   const kind = addressKind(cfg, address);
@@ -152,6 +153,44 @@ export function buildEdgeNodes(input: BuildEdgeNodesInput): Node[] {
         }
 
         out.push(normalize(node));
+        index++;
+      }
+    }
+  }
+
+  // XHTTP stream-one: VLESS on the TLS ports only (stream-one needs HTTP/2,
+  // which Cloudflare speaks only over TLS). Appended after the WS entries so
+  // anything that takes "the first VLESS node" keeps getting a WS one.
+  if (cfg.xhttp !== false && cfg.protocols.includes('vless')) {
+    let index = 1;
+    for (const port of ports.filter((p) => cfg.httpsPorts.includes(p))) {
+      for (const address of uniqueAddrs) {
+        const { host, sni, allowInsecure } = selectSniHost(cfg, address, workerHost);
+        const remark = edgeRemark(cfg, index, 'vless', address, port, isCustomDomain, true);
+        out.push(normalize({
+          tag: remark,
+          remark,
+          protocol: 'vless',
+          address,
+          port,
+          uuid: identity.vlessUUID,
+          encryption: 'none',
+          transport: {
+            network: 'xhttp',
+            path: wsPath('xv', cfg.wsPathSalt, identity.subjectKey),
+            host,
+            xhttp_mode: 'stream-one',
+          },
+          security: {
+            type: 'tls',
+            server_name: sni,
+            // stream-one is full duplex: it needs HTTP/2, never HTTP/1.1.
+            alpn: ['h2'],
+            fingerprint: cfg.fingerprint,
+            ...(allowInsecure ? { allow_insecure: true } : {}),
+            ...(cfg.enableECH ? { ech: { enabled: true, auto_fetch: !cfg.echServerName, config_list: '' } } : {}),
+          },
+        } as Node));
         index++;
       }
     }

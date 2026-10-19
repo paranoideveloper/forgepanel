@@ -183,3 +183,30 @@ func TestSkipVerifyLeavesTheOldBehaviour(t *testing.T) {
 		t.Errorf("health = %+v, want nil when verification is skipped", res.Health)
 	}
 }
+
+func TestDeployRetriesTheRecreateWhenOnePassIsNotEnough(t *testing.T) {
+	// A stuck isolate sometimes survives a single delete+re-upload (the name
+	// lands on another bad isolate). The heal must try again rather than hand
+	// back a dead panel link.
+	m := newCFMock(t)
+	e := newEdgeStub(t)
+	e.throwUntilRecreate = 2 // only the SECOND recreate clears it
+	m.OnDeleteScript = func(string) { e.noteRecreate() }
+
+	res, err := Deploy(ctx(t), m.client(), DeploySpec{
+		Name: "w", Bundle: []byte("x"), SecurePath: "p23456789abcdefghijklmno",
+		Verify: verifyVia(e),
+	})
+	if err != nil {
+		t.Fatalf("Deploy gave up before the second recreate: %v", err)
+	}
+	if res.Health == nil || !res.Health.OK || !res.Health.Recreated {
+		t.Fatalf("health = %+v, want OK + Recreated", res.Health)
+	}
+	if e.recreates != 2 {
+		t.Errorf("recreated %d times, want 2", e.recreates)
+	}
+	if len(m.snapshot().KV) == 0 {
+		t.Fatal("KV destroyed across the retries — configs would break")
+	}
+}
