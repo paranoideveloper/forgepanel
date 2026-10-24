@@ -16,6 +16,7 @@ import {
 } from '../config/store';
 import { handleLogin, handleLogout, handlePasswordSet, identifyCaller } from './authapi';
 import { panelStats } from './stats';
+import { handleBackupExport, handleBackupRestore } from './backupapi';
 import { loadCleanIPs, refreshCleanIPs, isValidCleanEntry } from '../cleanip/list';
 import { refreshExternalSubs, loadExternalNodes } from '../edge/external';
 import { probeCleanIP } from '../cleanip/probe';
@@ -127,6 +128,12 @@ export async function handlePanelAPI(
       }
       return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'GET or PUT');
     }
+
+    case 'backup':
+      return handleBackupExport(request, ctx);
+
+    case 'backup/restore':
+      return handleBackupRestore(request, ctx, caller);
 
     case 'rotate-path': {
       if (request.method !== 'POST') return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'POST only');

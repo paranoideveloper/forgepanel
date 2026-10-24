@@ -11,7 +11,7 @@
  * reused by `forgectl edge` on the Go side if the lead wants a pre-flight check.
  */
 
-import type { EdgeConfig } from './schema';
+import { type EdgeConfig, defaultConfig } from './schema';
 import { isValidCleanEntry } from '../cleanip/list';
 import { parseChainProxy } from '../edge/chain';
 import { safeError } from '../common/http';
@@ -119,4 +119,50 @@ export function validateConfig(cfg: EdgeConfig): string[] {
   }
 
   return errors;
+}
+
+/**
+ * The type of every key the default config has, for a config read from a file
+ * (a backup). validateConfig checks the values a renderer would trip on and
+ * lets most type slips through — a port written as "443", a list turned into
+ * one string — which a hand-edited file makes easy. Keys the defaults lack are
+ * left alone, as migrateConfig leaves them. Run it after migrateConfig, which
+ * fills every missing key.
+ */
+export function validateTypes(cfg: EdgeConfig): string[] {
+  const errors: string[] = [];
+  checkKind(defaultConfig(), cfg, '', errors);
+  return errors;
+}
+
+function kindOf(v: unknown): string {
+  if (Array.isArray(v)) return 'list';
+  return v === null ? 'null' : typeof v;
+}
+
+const KIND_NAME: Record<string, string> = {
+  string: 'a string', number: 'a number', boolean: 'a boolean', list: 'a list', object: 'an object',
+};
+
+function checkKind(want: unknown, got: unknown, path: string, errors: string[]): void {
+  const kind = kindOf(want);
+  // A Go nil slice marshals to null and the bot writes lists from Go, so a
+  // running config can hold one; refusing it would make that Worker's own
+  // backup impossible to restore.
+  if (kind === 'list' && got === null) return;
+  if (kindOf(got) !== kind) {
+    errors.push(`${path} must be ${KIND_NAME[kind] ?? kind}`);
+    return;
+  }
+  if (kind === 'list') {
+    // Every list whose default is empty is a list of strings (hosts, URLs, rules).
+    const sample = (want as unknown[])[0] ?? '';
+    (got as unknown[]).forEach((item, i) => checkKind(sample, item, `${path}[${i}]`, errors));
+    return;
+  }
+  if (kind === 'object') {
+    for (const [key, w] of Object.entries(want as Record<string, unknown>)) {
+      checkKind(w, (got as Record<string, unknown>)[key], path ? `${path}.${key}` : key, errors);
+    }
+  }
 }

@@ -156,7 +156,7 @@ function expertPane() {
     '<p class="blurb">تنظیمات خام. همه‌ی کنترل‌های بالا همین شیء را ویرایش می‌کنند؛ ذخیره از این تب کل کانفیگ را جایگزین می‌کند.</p>' +
     '<div class="f wide"><textarea id="cfg" spellcheck="false" style="min-height:24rem;direction:ltr;text-align:left"></textarea></div>' +
     '<div class="actions"><button class="btn" id="saveRaw">ذخیره JSON خام</button>' +
-      '<button class="btn ghost" id="reloadCfg">بارگذاری مجدد</button></div></section>';
+      '<button class="btn ghost" id="reloadCfg">بارگذاری مجدد</button></div>' + backupPaneHTML() + '</section>';
 }
 
 function renderPanes() {
@@ -398,6 +398,7 @@ function wirePane() {
   tool('doScan', () => api('/warp/scan'), 'اسکن شد');
   tool('checkUpdate', () => api('/update-check').then((u) => { renderUpdateBadge(u); return u; }), 'بررسی شد');
   wireAccountPane();
+  wireBackupPane();
   bind('storeWarp', async () => {
     try {
       await api('/warp/accounts', {

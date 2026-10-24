@@ -40,11 +40,16 @@ export function randomSecurePath(len = 24): string {
   return out;
 }
 
+/** A secure path set from outside (the SECURE_PATH pin, a restored backup) must match this. */
+export function isValidSecurePath(s: string): boolean {
+  return /^[a-z0-9-]{8,64}$/.test(s);
+}
+
 async function newSecrets(env: Env): Promise<EdgeSecrets> {
   const now = new Date().toISOString();
   const salt = randomToken(12);
   return {
-    securePath: env.SECURE_PATH && /^[a-z0-9-]{8,64}$/.test(env.SECURE_PATH)
+    securePath: env.SECURE_PATH && isValidSecurePath(env.SECURE_PATH)
       ? env.SECURE_PATH
       : randomSecurePath(),
     sessionKey: randomToken(32),
@@ -254,6 +259,11 @@ async function mirrorToD1(env: Env, cfg: EdgeConfig, actor: string): Promise<voi
 
 export async function getJSON<T>(env: Env, key: string): Promise<T | null> {
   return kvGetJSON<T>(env, key);
+}
+
+/** As getJSON, but a failed read throws instead of looking like a missing key. */
+export async function getJSONStrict<T>(env: Env, key: string): Promise<T | null> {
+  return kvGetStrict<T>(env, key);
 }
 
 export async function putJSON(env: Env, key: string, value: unknown): Promise<void> {

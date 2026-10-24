@@ -15,6 +15,7 @@ import { GROUPS } from './fields';
 import { panelScript } from './script';
 import { authScript } from './authui';
 import { statsScript } from './statsui';
+import { backupScript } from './backupui';
 
 export function panelHTML(securePath: string, needsSetup: boolean): string {
   // The manifest and icons live under the secure path only (panel/manifest.ts);
@@ -160,6 +161,13 @@ code{background:var(--raised);padding:.1em .35em;border-radius:4px;font-size:.85
   border:1px solid var(--bad);border-radius:var(--r-card);color:var(--bad);font-size:.85rem;font-weight:600}
 .stat.ok .v{color:var(--ok)} .stat.warn .v{color:var(--warn)} .stat.bad .v{color:var(--bad)}
 details summary::marker{color:var(--mut)}
+input[type=file]{font:inherit;color:var(--mut);max-width:100%}
+.bk{margin-top:.9rem;background:var(--raised);border:1px solid var(--line);border-radius:var(--r-ui);
+  padding:.6rem .8rem;font-size:.83rem}
+.bk.bad{color:var(--bad);border-color:var(--bad)}
+.bk ul{margin:0;padding-inline-start:1.1rem}
+.bk li{margin:.2rem 0}
+.bk li.warn{color:var(--warn)} .bk li.bad{color:var(--bad)}
 .hit{outline:2px solid var(--acc);outline-offset:3px;border-radius:var(--r-ui)}
 #search{max-width:15rem}
 .login{max-width:26rem;margin:3rem auto}
@@ -223,6 +231,7 @@ const GROUPS = ${jsonForScript(GROUPS)};
 ${panelScript()}
 ${authScript()}
 ${statsScript()}
+${backupScript()}
 </script>
 </body></html>`;
 }

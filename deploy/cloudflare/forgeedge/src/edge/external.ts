@@ -20,7 +20,7 @@ import { parseChainProxy } from './chain';
 import type { Node } from '../model/node';
 
 const MAX_PER_SUB = 200;
-const MAX_TOTAL = 600;
+export const MAX_TOTAL = 600;
 const TD = new TextDecoder();
 
 export interface ExternalStore {

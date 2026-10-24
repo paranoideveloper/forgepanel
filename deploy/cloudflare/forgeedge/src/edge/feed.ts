@@ -107,7 +107,7 @@ export function sanitizeFeed(raw: unknown): { feed: CanonicalFeed; warnings: str
   return { feed, warnings };
 }
 
-function isNodeish(n: unknown): n is Node {
+export function isNodeish(n: unknown): n is Node {
   if (!n || typeof n !== 'object') return false;
   const o = n as Partial<Node>;
   return typeof o.protocol === 'string' && typeof o.address === 'string' && typeof o.port === 'number';
