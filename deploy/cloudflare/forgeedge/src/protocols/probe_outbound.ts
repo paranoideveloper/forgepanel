@@ -192,6 +192,20 @@ export async function probeOutbounds(candidates: Candidate[], now = () => Date.n
   return reports;
 }
 
+/**
+ * The cron's health task: probe everything and keep the result, one KV write a
+ * run, none when the operator turned it off or there is nothing to test. It
+ * belongs with the 6-hourly tasks, so it adds about four writes a day.
+ */
+export async function runHealthCron(env: Env, cfg: EdgeConfig): Promise<void> {
+  if (!cfg.outboundHealthCron) return;
+  const candidates = await outboundCandidates(cfg);
+  if (!candidates.length) return;
+  const reports = await probeOutbounds(candidates);
+  await saveHealth(env, reports);
+  console.log(`[forgeedge] outbound health: ${reports.filter((r) => r.ok).length}/${reports.length} alive`);
+}
+
 // --- the stored map -------------------------------------------------------
 
 let cached: { value: OutboundHealth | null; at: number } | null = null;

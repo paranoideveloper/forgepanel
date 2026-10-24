@@ -322,7 +322,9 @@ describe('the endpoint, the status and the cron', () => {
 
   async function cron(e: never) {
     const work: Promise<unknown>[] = [];
-    await worker.scheduled({} as ScheduledController, e, { waitUntil: (p: Promise<unknown>) => work.push(p) } as never);
+    // A tick on the hour the 6-hourly tasks run (00, 06, 12, 18 UTC).
+    const tick = { scheduledTime: Date.UTC(2026, 9, 24, 6, 17), cron: '17 * * * *' } as ScheduledController;
+    await worker.scheduled(tick, e, { waitUntil: (p: Promise<unknown>) => work.push(p) } as never);
     await Promise.all(work);
   }
 
