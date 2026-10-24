@@ -104,3 +104,12 @@ func TestPutSchedulesNeedsAnAccount(t *testing.T) {
 		t.Fatalf("err = %v, want a validation error about the missing account id", err)
 	}
 }
+
+// One hourly trigger: the Worker folds per-user usage every hour and gates its
+// other tasks to every sixth hour itself. More than one trigger per Worker
+// would eat into the free plan's per-account cron limit.
+func TestDefaultCronsIsOneHourlyTrigger(t *testing.T) {
+	if !reflect.DeepEqual(DefaultCrons, []string{"17 * * * *"}) {
+		t.Fatalf("DefaultCrons = %v, want one hourly trigger", DefaultCrons)
+	}
+}

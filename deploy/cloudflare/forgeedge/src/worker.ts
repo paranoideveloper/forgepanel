@@ -27,11 +27,12 @@ import { pullFeed } from './panel/handler';
 import { putJSON } from './config/store';
 import { KV_KEYS } from './config/schema';
 import { VERSION } from './version';
+import { runFold } from './accounts/fold';
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
-      return await route(request, env);
+      return await route(request, env, ctx);
     } catch (e) {
       // KV briefly unreadable with no cached copy: say "try again", which clients
       // do, rather than a 400 that looks like a permanent refusal.
@@ -50,8 +51,13 @@ export default {
    * Cron work, all of it optional and all of it failure-tolerant: a Worker whose
    * scheduled handler throws still serves traffic, and none of these tasks are
    * on the data path.
+   *
+   * The trigger is hourly for the usage fold. The other tasks run only on the
+   * ticks at 00, 06, 12 and 18 UTC, so their KV writes stay what they were. A
+   * Worker still on the old 6-hourly trigger passes the gate on every tick and
+   * folds every 6 hours instead.
    */
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Each task runs on its own: one failing (a source down, a GitHub rate limit)
     // used to abort every task after it in the same tick.
     const task = async (name: string, fn: () => Promise<void>): Promise<void> => {
@@ -69,6 +75,14 @@ export default {
         console.error('[forgeedge] cron: config unreadable, skipping tick:', e instanceof Error ? e.message : e);
         return;
       }
+
+      // No KV operation at all on a Worker that never had users.
+      await task('fold', async () => {
+        const r = await runFold(env, cfg);
+        if (r.ran) console.log(`[forgeedge] usage folded${r.changed ? '' : ' (unchanged)'}`);
+      });
+
+      if (new Date(controller.scheduledTime).getUTCHours() % 6 !== 0) return;
 
       await task('cleanips', async () => {
         if (!cfg.cleanIPRefresh) return;

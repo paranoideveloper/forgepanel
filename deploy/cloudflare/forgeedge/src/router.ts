@@ -69,7 +69,12 @@ async function decoy(request: Request, fallbackHost: string): Promise<Response> 
   }
 }
 
-export async function route(request: Request, env: Env): Promise<Response> {
+/**
+ * `ctx` is optional so a bare `route(request, env)` (the tests, the dev tools)
+ * keeps working. It is for the data path to write usage after the response,
+ * once the protocol handlers meter (accounts/usage.ts maybeFlush).
+ */
+export async function route(request: Request, env: Env, _ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const cfg = await loadConfig(env);
   // Secrets are a control-path concern only. Every proxied connection is a

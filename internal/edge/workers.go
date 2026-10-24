@@ -246,17 +246,19 @@ func buildUpload(meta uploadMetadata, script []byte) ([]byte, string, error) {
 
 // --- cron triggers ----------------------------------------------------------
 
-// DefaultCrons is the schedule the Worker's scheduled() handler runs on: the
-// clean-IP refresh, the external-subscription merge, the feed pull and the
-// update check (deploy/cloudflare/forgeedge/src/worker.ts). It mirrors the
-// "triggers" block in wrangler.jsonc.
+// DefaultCrons is the schedule the Worker's scheduled() handler runs on
+// (deploy/cloudflare/forgeedge/src/worker.ts): hourly, for the per-user usage
+// fold, while the clean-IP refresh, the external-subscription merge, the feed
+// pull and the update check keep their 6-hourly cadence inside the handler.
+// One trigger, because the free plan caps cron triggers per account. It
+// mirrors the "triggers" block in wrangler.jsonc.
 //
 // That wrangler block was the ONLY place the cron was ever declared, and the
 // panel never runs wrangler — it PUTs the prebuilt bundle at the API directly.
 // So every Worker the panel deployed had a scheduled() handler that nothing
 // ever invoked: clean IPs went stale, external subs were never merged, and the
 // update check never ran, all silently.
-var DefaultCrons = []string{"17 */6 * * *"}
+var DefaultCrons = []string{"17 * * * *"}
 
 // PutSchedules registers the Worker's cron triggers, replacing whatever it had.
 //

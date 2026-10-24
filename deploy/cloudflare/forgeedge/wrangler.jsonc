@@ -19,8 +19,9 @@
   // D1 is OPTIONAL. Uncomment to keep a config/audit history table alongside KV.
   // "d1_databases": [{ "binding": "DB", "database_name": "forgeedge" }],
   "triggers": {
-    // Clean-IP refresh + WARP endpoint re-rank + daily update check.
-    "crons": ["17 */6 * * *"]
+    // Hourly: the per-user usage fold. The clean-IP refresh, external subs,
+    // feed pull and update check run on every sixth tick (src/worker.ts).
+    "crons": ["17 * * * *"]
   },
   "observability": {
     "enabled": true,
