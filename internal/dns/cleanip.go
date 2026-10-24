@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"crypto/x509"
 	"net"
 	"time"
 )
@@ -57,6 +58,10 @@ type ScanConfig struct {
 	// self-signed certificate — but production scans against a real edge should
 	// leave it false.
 	InsecureSkipVerify bool
+	// RootCAs, when set, replaces the system trust store for verification, so
+	// a test can prove the verified path against its own CA. Nil means the
+	// system roots, which is what a real edge is checked against.
+	RootCAs *x509.CertPool
 	// Addresses, when set, replaces sampling entirely and scans exactly these.
 	Addresses []string
 }

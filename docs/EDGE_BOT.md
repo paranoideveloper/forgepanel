@@ -112,7 +112,10 @@ Send `/help` in chat for the live list. Summary:
 
 **Clean IPs / CDN fronting**
 - `/addip [name] <ip…>` · `/rmip [name] <ip>` · `/ips [name]`
-- `/probeip [name] <ip>` · `/refreships [name]`
+- `/probeip [name] <ip>` · `/refreships [name]` (both probe from Cloudflare's
+  side). To find addresses that work from *your* connection, run
+  `forgeedge-scan --sni <worker host>` (or `forgectl cleanip scan`) on your own
+  device and send its output to the 🧹 clean-IP button.
 - `/sni [name] <sni>` · `/cdnhost [name] <host>` · `/cdnaddr [name] <addr…>`
 
 **Transport / obfuscation**
@@ -134,6 +137,10 @@ Send `/help` in chat for the live list. Summary:
 
 **Owner**
 - `/users` · `/approve <id>` · `/deny <id>` · `/revoke <id>`
+- `/broadcast [text]` (or the 📣 button) — a plain-text announcement to every
+  approved user. You see a preview with the recipient count and must confirm;
+  sending is paced under Telegram's flood limits and ends with a sent/blocked/
+  failed report to you.
 
 ## Where a command targets
 

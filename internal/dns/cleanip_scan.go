@@ -146,6 +146,7 @@ func tlsProbe(ctx context.Context, cfg ScanConfig, ip string, port int) IPResult
 			MinVersion:         tls.VersionTLS13,
 			MaxVersion:         tls.VersionTLS13,
 			NextProtos:         []string{"h2", "http/1.1"},
+			RootCAs:            cfg.RootCAs,
 			InsecureSkipVerify: cfg.InsecureSkipVerify, //nolint:gosec // reachability probe, trust is checked by the client at connect time
 		})
 		err = tlsConn.HandshakeContext(dctx)

@@ -1,0 +1,49 @@
+[Unit]
+Description=ForgeEdge SNI relay (gost) — lets a Worker reach Cloudflare-hosted sites
+After=network-online.target
+Wants=network-online.target
+
+# Installed by scripts/install-sni-relay.sh, which keeps a byte-identical copy;
+# see deploy/cloudflare/forgeedge/docs/PROXYIP_RELAY.md. The listen port and the
+# forwarding rules live in /etc/forgeedge-sni-relay/relay.yaml, and the
+# machine's own addresses are denied by a drop-in the installer writes.
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/forgeedge-sni-relay/gost -C /etc/forgeedge-sni-relay/relay.yaml
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Unprivileged: a systemd-managed dynamic user with no shell and no home. The
+# one capability is there only so a relay on a port below 1024 can bind.
+DynamicUser=yes
+User=forgeedge-relay
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+
+# The relay dials whatever a ClientHello (or a plain-HTTP Host header) names.
+# Without this it reaches this machine's loopback services and private
+# networks, and a request naming the relay itself loops until the box runs out
+# of file descriptors. Checked per packet by the kernel, after DNS, so a name
+# that resolves to a private address is refused too.
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7
+
+# gost writes a line for every failed or refused connection. Tag it so the
+# rsyslog rule can keep it out of /var/log/syslog, and cap the journal rate.
+SyslogIdentifier=forgeedge-sni-relay
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
+
+[Install]
+WantedBy=multi-user.target

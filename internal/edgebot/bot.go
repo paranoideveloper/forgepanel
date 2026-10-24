@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +31,10 @@ type Bot struct {
 
 	busy     busyUsers
 	inflight sync.WaitGroup
+
+	// bcast paces the owner's broadcast; broadcasting lets one run at a time.
+	bcast        broadcaster
+	broadcasting atomic.Bool
 }
 
 // New builds a bot from a token, a store and an Ops implementation.
@@ -42,6 +47,7 @@ func New(token string, store *Store, ops Ops) *Bot {
 		members:     newMemberCache(90 * time.Second),
 		sweepEvery:  15 * time.Minute,
 		healthEvery: 20 * time.Minute,
+		bcast:       broadcaster{pace: broadcastPace, sleep: sleepCtx},
 	}
 	b.router.life = b
 	return b

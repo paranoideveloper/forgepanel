@@ -22,6 +22,10 @@ func (r *Router) handlePendingInput(ctx context.Context, in Incoming, want, valu
 	if kind == "cf" {
 		return r.handleCF(ctx, in, []string{value})
 	}
+	// The owner's broadcast text: previewed, never sent from here.
+	if kind == "broadcast" {
+		return r.broadcastPreview(in, value)
+	}
 
 	// Everything else targets a specific worker that must still exist.
 	if _, ok := r.store.Deployment(in.UserID, worker); !ok {
