@@ -305,6 +305,13 @@ describe('exitStrict: the exit or nothing', () => {
     });
   }
 
+  test('off: an exit that refuses the connection falls back to the relay race', async () => {
+    script({ [EXIT]: socksServer({ rep: 5 }).behaviour, [RELAY]: { reply: [enc('relay'), 'close'] } });
+    const ws = await dial(opts());
+    await until(() => ws.sent.length > 0);
+    expect(net.dials).toEqual([EXIT, RELAY]);
+  });
+
   test('off: an exit that closes having said nothing falls back to the relay race too', async () => {
     script({ [EXIT]: silentExit(), [RELAY]: { reply: [enc('relay'), 'close'] } });
     const ws = await dial(opts());

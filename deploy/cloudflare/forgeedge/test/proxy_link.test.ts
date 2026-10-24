@@ -10,6 +10,7 @@ import { exitLink, maskProxyLink, MASK, parseChainProxy, parseProxyLink, ChainPa
 import { parseSubBody } from '../src/edge/external';
 import { sanitizeFeed } from '../src/edge/feed';
 import { validateConfig } from '../src/config/validate';
+import { migrateConfig } from '../src/config/store';
 import { defaultConfig, KV_KEYS } from '../src/config/schema';
 import { route } from '../src/router';
 import { b64EncodeUtf8 } from '../src/common/encoding';
@@ -135,8 +136,12 @@ describe('exit validation', () => {
     });
   }
 
-  test('exitStrict must be a boolean, and is off by default', () => {
+  test('exitStrict must be a boolean, and is off by default and for a config stored before it', () => {
     expect(defaultConfig().exitStrict).toBe(false);
+    const { exitStrict: _gone, ...older } = { ...defaultConfig(), exitMode: 'socks5', exit: 'proxy.example.com:1080' };
+    const migrated = migrateConfig(older as never);
+    expect(migrated.exitStrict).toBe(false);
+    expect(validateConfig(migrated).filter((e) => e.startsWith('exit'))).toEqual([]);
     expect(validateConfig(cfg('off', '', { exitStrict: 'yes' })).join('\n')).toContain('exitStrict must be a boolean');
   });
 
