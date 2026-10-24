@@ -104,6 +104,29 @@ builds:
       - -X github.com/forgepanel/forgepanel/internal/version.Commit={{ .FullCommit }}
       - -X github.com/forgepanel/forgepanel/internal/version.Date={{ .Date }}
 
+  # forgeedge-scan is the clean-IP scanner a USER runs on their own device,
+  # inside the network that censors them (internal/cleanscan; the same code as
+  # `forgectl cleanip scan`, which does not build for Windows). So unlike every
+  # other binary here it ships for desktops and phones, not just servers.
+  # android/amd64 is left out: Go links it only through cgo.
+  - id: forgeedge-scan
+    main: ./cmd/forgeedge-scan
+    binary: forgeedge-scan
+    env:
+      - CGO_ENABLED=0
+    goos: [windows, darwin, linux, android]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: android
+        goarch: amd64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/forgepanel/forgepanel/internal/version.Version={{ .Tag }}
+      - -X github.com/forgepanel/forgepanel/internal/version.Commit={{ .FullCommit }}
+      - -X github.com/forgepanel/forgepanel/internal/version.Date={{ .Date }}
+
 archives:
   # Raw, uncompressed binaries: forgepanel-linux-amd64, forgectl-linux-arm64, …
   - id: binaries
