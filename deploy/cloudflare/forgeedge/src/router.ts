@@ -35,6 +35,7 @@ import { getJSON } from './config/store';
 import { KV_KEYS } from './config/schema';
 import { type CanonicalFeed, emptyFeed } from './edge/feed';
 import { exitLink } from './edge/chain';
+import { loadHealth } from './protocols/probe_outbound';
 
 /**
  * The decoy for unmatched paths.
@@ -84,6 +85,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
     workerHosts: cfg.customDomain ? [url.hostname, cfg.customDomain] : [url.hostname],
     blockMailSubmission: cfg.blockMailSubmission,
     exit: exitLink(cfg.exitMode, cfg.exit),
+    // Read only when a retry or an exit dial needs it, and cached per isolate (probe_outbound.ts).
+    health: () => loadHealth(env),
   };
   if (cfg.exitMode !== 'off' && !outbound.exit) {
     // Validation keeps this out of a saved config; one written straight to KV can still carry it.

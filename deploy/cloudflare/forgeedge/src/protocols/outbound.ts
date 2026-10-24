@@ -27,7 +27,7 @@
 
 import { connect } from 'cloudflare:sockets';
 import { safeCloseSocket, safeCloseWebSocket, sendRoom, WS_OPEN, concatBytes } from './ws';
-import { retryTarget, retryTargets, hasRelay, type OutboundOptions } from './retry';
+import { retryTarget, retryTargets, hasRelay, healthKey, isDead, type OutboundOptions } from './retry';
 import { dialGuard } from './dialguard';
 import { dialExit } from './exit';
 import { classifyCF } from '../cleanip/cfcidr';
@@ -94,6 +94,13 @@ export async function handleTCPOutbound(
     if (opts.exit) {
       const exitVerdict = dialGuard(opts.exit.host, opts.exit.port, opts);
       if (!exitVerdict.ok) throw new Error(`exit refused: ${exitVerdict.reason}`);
+      // A dead exit costs every stream a failed dial, up to its handshake
+      // deadline. Skip it, but only when the relay race can carry the stream:
+      // with no relay, stale health would turn a working exit into a refusal.
+      if (hasRelay(opts) && opts.health) {
+        const health = await opts.health().catch(() => null);
+        if (isDead(health, healthKey.exit(opts.exit), Date.now())) throw new Error('exit is marked dead by the health check');
+      }
       sock = await dialExit(opts.exit, addr, p);
     } else {
       sock = connect({ hostname: dialHost(addr), port: p });
@@ -138,6 +145,7 @@ export async function handleTCPOutbound(
       closeClient(ws, 1011, 'destination unreachable');
       return;
     }
+    log(`racing ${targets.map((t) => `${t.address}:${t.port}`).join(', ')}`);
     // Happy-eyeballs RACE: fire every candidate at once and keep the first that
     // actually returns bytes; abandon the rest. Public NAT64 gateways vary in
     // health BY DESTINATION (a gateway that answers instantly for one CF IP can

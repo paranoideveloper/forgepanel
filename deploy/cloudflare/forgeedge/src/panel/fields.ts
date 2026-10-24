@@ -111,6 +111,8 @@ export const GROUPS: readonly Group[] = [
       { path: 'exit', label: 'آدرس پروکسی خروج', kind: 'text',
         placeholder: 'socks5://user:pass@host:1080 | http://host:8080 | https://host:443 | tg://socks?… | host:port',
         help: 'مسیر Worker تا پروکسی SOCKS5 یا http:// رمزنگاری نمی‌شود (ترافیک داخلی مثل HTTPS همچنان رمزنگاری‌شده است)؛ https:// با TLS وصل می‌شود و اگر TLS برقرار نشود اتصال رد می‌شود. host:port خالی از نوع «خروج» بالا خوانده می‌شود. رمز در نمایش تنظیمات پنهان می‌شود.' },
+      { path: 'outboundHealthCron', label: 'تست دوره‌ای مسیر خروجی', kind: 'bool',
+        help: 'هر ۶ ساعت رله‌های Proxy IP، پیشوندهای NAT64 و پروکسی خروج تست می‌شوند و آن‌هایی که جواب نمی‌دهند تا یک ساعت کنار گذاشته می‌شوند تا اتصال‌ها معطل‌شان نشوند. هر بار یک نوشتن در KV.' },
       { path: 'backend.enabled', label: 'حالت بک‌اند', kind: 'bool',
         help: 'به‌جای پایان‌دادن به تونل روی لبه، آن را به یک سرور VPS خودت تحویل می‌دهد.' },
       { path: 'backend.url', label: 'آدرس بک‌اند', kind: 'text', placeholder: 'https://node.example.com/forgeedge' },

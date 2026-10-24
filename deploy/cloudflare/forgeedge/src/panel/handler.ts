@@ -26,6 +26,8 @@ import { wireguardConf } from '../warp/config';
 import { checkForUpdate, status as deployStatus, type CfCredentials } from '../deploy/cloudflare';
 import { sanitizeFeed, type CanonicalFeed, emptyFeed } from '../edge/feed';
 import { maskProxyLink } from '../edge/chain';
+import { healthSummary, outboundCandidates, probeOutbounds, saveHealth } from '../protocols/probe_outbound';
+import type { OutboundHealth } from '../protocols/retry';
 import { VERSION } from '../version';
 
 export interface PanelContext {
@@ -166,6 +168,7 @@ export async function handlePanelAPI(
         feedPushToken: secrets.feedPushToken,
         securePathRotatedAt: secrets.rotatedAt,
         backendMode: ctx.cfg.backend.enabled ? ctx.cfg.backend.url : 'off',
+        outboundHealth: healthSummary(await getJSON<OutboundHealth>(env, KV_KEYS.health)),
         users: feed.users.length,
         feedGeneratedAt: feed.generated_at,
         cleanIPs: { count: clean.entries.length, updatedAt: clean.updatedAt },
@@ -191,6 +194,21 @@ export async function handlePanelAPI(
         return respond(true, HttpStatus.OK, 'Saved.', redactConfig(merged));
       }
       return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'GET or PUT');
+    }
+
+    case 'outbound/probe': {
+      // Behind the same session-or-token gate as every route here: it opens
+      // sockets from this Worker, which is not something to hand to anyone.
+      if (request.method !== 'GET' && request.method !== 'POST') {
+        return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'GET or POST');
+      }
+      const candidates = await outboundCandidates(ctx.cfg);
+      if (!candidates.length) {
+        return respond(true, HttpStatus.OK, 'No relays, NAT64 prefixes or exit are configured.', { results: [] });
+      }
+      const results = await probeOutbounds(candidates);
+      const health = await saveHealth(env, results);
+      return respond(true, HttpStatus.OK, undefined, { updatedAt: health.updatedAt, results });
     }
 
     case 'rotate-path': {

@@ -74,6 +74,7 @@ export function validateConfig(cfg: EdgeConfig): string[] {
     try { parseChainProxy(cfg.chainProxy); } catch (e) { errors.push(`chainProxy: ${safeError(e)}`); }
   }
   errors.push(...exitErrors(cfg));
+  if (typeof cfg.outboundHealthCron !== 'boolean') errors.push('outboundHealthCron must be a boolean');
 
   if (cfg.backend?.enabled) {
     const pool = (cfg.backend.urls ?? []).length ? cfg.backend.urls : (cfg.backend.url ? [cfg.backend.url] : []);

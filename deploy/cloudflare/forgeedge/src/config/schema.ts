@@ -18,6 +18,8 @@ export const KV_KEYS = {
   cleanIPs: 'forgeedge:cleanips',
   external: 'forgeedge:external',
   updateCheck: 'forgeedge:update',
+  /** Outbound health map (protocols/probe_outbound.ts), written by the cron. */
+  health: 'forgeedge:health',
 } as const;
 
 export type ProxyIPMode = 'off' | 'proxyip' | 'nat64';
@@ -195,6 +197,11 @@ export interface EdgeConfig {
    * are masked when the config is read back (panel/handler.ts).
    */
   exit: string;
+  /**
+   * Probe every relay, NAT64 prefix and the exit on the cron and keep the
+   * result (one KV write a run), so the retry race skips the dead ones.
+   */
+  outboundHealthCron: boolean;
 
   // --- obfuscation emitted into client configs ----------------------------
   fragment: FragmentConfig;
@@ -407,6 +414,7 @@ export function defaultConfig(): EdgeConfig {
     chainProxy: '',
     exitMode: 'off',
     exit: '',
+    outboundHealthCron: true,
 
     fragment: { ...DEFAULT_FRAGMENT },
     udpNoises: [{ type: 'rand', packet: '50-100', delay: '1-5', count: 5 }],

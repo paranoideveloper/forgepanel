@@ -24,6 +24,7 @@ import { refreshCleanIPs } from './cleanip/list';
 import { refreshExternalSubs } from './edge/external';
 import { checkForUpdate } from './deploy/cloudflare';
 import { pullFeed } from './panel/handler';
+import { outboundCandidates, probeOutbounds, saveHealth } from './protocols/probe_outbound';
 import { putJSON } from './config/store';
 import { KV_KEYS } from './config/schema';
 import { VERSION } from './version';
@@ -86,6 +87,16 @@ export default {
         if (!cfg.feedPullURL) return;
         const result = await pullFeed(env, cfg);
         console.log(`[forgeedge] feed pull: ${result.detail}`);
+      });
+
+      await task('health', async () => {
+        if (!cfg.outboundHealthCron) return;
+        const candidates = await outboundCandidates(cfg);
+        if (!candidates.length) return; // nothing to test: no KV write either
+        const reports = await probeOutbounds(candidates);
+        await saveHealth(env, reports);
+        const alive = reports.filter((r) => r.ok).length;
+        console.log(`[forgeedge] outbound health: ${alive}/${reports.length} alive`);
       });
 
       await task('update', async () => {
