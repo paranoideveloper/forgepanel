@@ -134,6 +134,10 @@ Send `/help` in chat for the live list. Summary:
 
 **Owner**
 - `/users` · `/approve <id>` · `/deny <id>` · `/revoke <id>`
+- `/broadcast [text]` (or the 📣 button) — a plain-text announcement to every
+  approved user. You see a preview with the recipient count and must confirm;
+  sending is paced under Telegram's flood limits and ends with a sent/blocked/
+  failed report to you.
 
 ## Where a command targets
 

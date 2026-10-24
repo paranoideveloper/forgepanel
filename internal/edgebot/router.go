@@ -71,6 +71,9 @@ type Router struct {
 	// taps again. Keyed by Telegram user id; value is a "kind" or "kind:worker".
 	mu      sync.Mutex
 	pending map[int64]string
+	// drafts is the owner's composed broadcast awaiting confirmation (see
+	// broadcast.go). In-memory too: a restart just means composing it again.
+	drafts map[int64]broadcastDraft
 
 	// life runs the bot's background takedown/restore when the owner revokes or
 	// re-approves someone. Nil when the router is used on its own (unit tests).
@@ -84,11 +87,12 @@ type lifecycle interface {
 	rolloutAll(ownerChat int64)
 	unbanMembers(ownerChat int64)
 	healAll(ownerChat int64)
+	broadcastAll(ownerChat int64, text string)
 }
 
 // NewRouter builds a router over a store and ops implementation.
 func NewRouter(store *Store, ops Ops) *Router {
-	return &Router{store: store, ops: ops, pending: map[int64]string{}}
+	return &Router{store: store, ops: ops, pending: map[int64]string{}, drafts: map[int64]broadcastDraft{}}
 }
 
 // setPending records that the next plain message from id is the value for want.
@@ -207,6 +211,8 @@ func (r *Router) Handle(ctx context.Context, in Incoming) Result {
 		return r.handleDecision(ctx, in, cmd, args)
 	case "unban":
 		return r.handleDecision(ctx, in, "approve", args)
+	case "broadcast":
+		return r.handleBroadcastCommand(in, text)
 	default:
 		return Result{Outs: []Out{{ChatID: in.ChatID, Text: "🤔 متوجه نشدم. اینم منو:", Buttons: r.homeButtons(in.UserID)}}}
 	}
@@ -417,6 +423,9 @@ func (r *Router) handleCallback(ctx context.Context, in Incoming) Result {
 		return Result{CallbackAnswer: "شروع شد", Outs: []Out{{ChatID: in.ChatID,
 			Text: rlm + "⏳ در حال بررسی عضویت و آزادسازی — گزارش را این‌جا می‌فرستم."}}}
 
+	case "bcast":
+		return r.handleBroadcastCallback(in, parts[1:])
+
 	case "approve", "deny", "revoke":
 		if !r.store.IsOwner(in.UserID) {
 			return Result{CallbackAnswer: "فقط مدیر."}
@@ -560,6 +569,7 @@ func (r *Router) helpText(owner bool) string {
 	b.WriteString(l("💡 وقتی دکمه‌ای مقدار بخواد (مثل دامنه یا آی‌پی)، فقط همون مقدار رو بفرست."))
 	if owner {
 		b.WriteString(l("\n👥 مدیریت کاربران — مخصوص مدیر: لیست بن‌شده‌ها، آزاد کردن با یک تاچ، یا «آزاد کردن همه‌ی اعضای کانال». تایپی: /unban <id>"))
+		b.WriteString(l("📣 پیام همگانی — مخصوص مدیر: یک متن ساده برای همه‌ی کاربران فعال، با پیش‌نمایش و تأیید قبل از ارسال."))
 	}
 	return b.String()
 }

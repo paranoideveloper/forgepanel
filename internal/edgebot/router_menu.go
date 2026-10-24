@@ -28,7 +28,7 @@ func (r *Router) homeButtons(userID int64) [][]Button {
 	}
 	if r.store.IsOwner(userID) {
 		rows = append(rows, []Button{{Text: "👥 مدیریت کاربران", Data: "m:users"}, {Text: "🔄 بروزرسانی همه", Data: "m:rollout"}})
-		rows = append(rows, []Button{{Text: "🚑 ترمیم همه (ارور 1101)", Data: "m:heal"}})
+		rows = append(rows, []Button{{Text: "🚑 ترمیم همه (ارور 1101)", Data: "m:heal"}, {Text: "📣 پیام همگانی", Data: "m:broadcast"}})
 	}
 	return rows
 }
@@ -149,6 +149,12 @@ func (r *Router) handleMenuCallback(ctx context.Context, in Incoming, data strin
 		go r.life.healAll(in.ChatID)
 		return Result{CallbackAnswer: "شروع شد", Outs: []Out{{ChatID: in.ChatID,
 			Text: rlm + "🚑 در حال بررسی سلامت همه‌ی کانفیگ‌ها و ترمیم موارد خراب (ارور 1101) — گزارش را این‌جا می‌فرستم."}}}
+
+	case data == "m:broadcast":
+		if !r.store.IsOwner(in.UserID) {
+			return Result{CallbackAnswer: "فقط مدیر."}
+		}
+		return r.broadcastPrompt(in)
 
 	case data == "m:rollout":
 		if !r.store.IsOwner(in.UserID) {

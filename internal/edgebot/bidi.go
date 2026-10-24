@@ -44,10 +44,13 @@ func cfTokenName() string {
 // permission ForgeEdge needs already selected — the user only clicks Create.
 // The permission JSON is percent-encoded so the whole thing stays one clean,
 // auto-linkable URL in Telegram (raw { } " , would break the link detection).
+//
+// Least privilege: only what the bot actually uses. A bot-deployed Worker has a
+// KV binding and nothing else, so there is no D1 permission. Tokens made from
+// an older link that still carry it keep working; they are just broader.
 func cfTokenURL() string {
 	perms := `[{"key":"workers_scripts","type":"edit"},` +
 		`{"key":"workers_kv_storage","type":"edit"},` +
-		`{"key":"d1","type":"edit"},` +
 		`{"key":"account_settings","type":"read"},` +
 		`{"key":"workers_subdomain","type":"edit"},` +
 		`{"key":"account_analytics","type":"read"}]`
