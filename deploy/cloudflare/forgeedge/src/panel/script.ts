@@ -128,7 +128,7 @@ function overviewPane() {
 function essentialsPane() {
   return '<section data-pane="essentials"><h2>تنظیمات ضروری</h2>' +
     '<p class="blurb">مهم‌ترین تنظیمات — برای شروع همین‌ها کافی است. برای همه‌چیز «پیشرفته» را بزن.</p>' +
-    '<div class="grid">' + simpleFields().map(controlHTML).join('') + '</div></section>';
+    '<div class="grid">' + simpleFields().map(controlHTML).join('') + '</div>' + fragmentPresetsHTML() + '</section>';
 }
 
 function toolsPane() {
@@ -167,6 +167,7 @@ function renderPanes() {
     for (const g of GROUPS) {
       parts.push('<section data-pane="' + g.id + '"><h2>' + esc(g.title) + '</h2>' +
         (g.blurb ? '<p class="blurb">' + esc(g.blurb) + '</p>' : '') +
+        (g.id === 'obfuscation' ? fragmentPresetsHTML() : '') +
         '<div class="grid">' + g.fields.map(controlHTML).join('') + '</div>' +
         (g.id === 'panel' ? accountPaneHTML() : '') + '</section>');
     }
@@ -189,6 +190,7 @@ function fillForm() {
   }
   const raw = $('cfg');
   if (raw) raw.value = JSON.stringify(DRAFT, null, 2);
+  markPresets();
 }
 
 function readControl(f, el) {
@@ -215,6 +217,7 @@ function bindInputs() {
       dset(DRAFT, f.path, readControl(f, el));
       refreshSaveBar();
       renderStats();
+      markPresets();
     });
   }
 }
@@ -236,6 +239,21 @@ function showPane(id) {
   document.querySelectorAll('#nav .navitem').forEach((b) => b.classList.toggle('on', b.dataset.go === id));
   window.scrollTo({ top: 0 });
 }
+// Open the pane holding a field and point at it; a field Simple mode does not
+// show switches to Advanced first.
+function jumpToField(path) {
+  const f = fieldsFlat().find((x) => x.path === path);
+  if (!f) return;
+  if (SIMPLE && !f.simple) setMode(false);
+  showPane(SIMPLE ? 'essentials' : GROUPS.find((g) => g.fields.some((x) => x.path === path)).id);
+  const el = document.querySelector('[data-path="' + path + '"]');
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('hit');
+  setTimeout(() => el.classList.remove('hit'), 2000);
+  const input = $('f_' + path.replace(/\./g, '_'));
+  if (input) input.focus({ preventScroll: true });
+}
 function wireSearch() {
   const box = $('search');
   box.hidden = SIMPLE; // search only helps in the long view
@@ -243,20 +261,8 @@ function wireSearch() {
     if (e.key !== 'Enter') return;
     const q = box.value.trim().toLowerCase();
     if (!q) return;
-    for (const g of GROUPS) {
-      for (const f of g.fields) {
-        if (f.label.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)) {
-          showPane(g.id);
-          const el = document.querySelector('[data-path="' + f.path + '"]');
-          if (el) {
-            el.scrollIntoView({ block: 'center' });
-            el.classList.add('hit');
-            setTimeout(() => el.classList.remove('hit'), 2000);
-          }
-          return;
-        }
-      }
-    }
+    const f = fieldsFlat().find((x) => x.label.toLowerCase().includes(q) || x.path.toLowerCase().includes(q));
+    if (f) { jumpToField(f.path); return; }
     toast('تنظیمی با «' + q + '» پیدا نشد', true);
   });
 }
@@ -399,6 +405,7 @@ function wirePane() {
   tool('checkUpdate', () => api('/update-check').then((u) => { renderUpdateBadge(u); return u; }), 'بررسی شد');
   wireAccountPane();
   wireBackupPane();
+  wireFragmentPresets();
   bind('storeWarp', async () => {
     try {
       await api('/warp/accounts', {

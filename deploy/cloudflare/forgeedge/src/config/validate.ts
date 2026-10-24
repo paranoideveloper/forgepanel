@@ -54,6 +54,12 @@ export function validateConfig(cfg: EdgeConfig): string[] {
   for (const entry of cfg.customCdnAddrs ?? []) {
     if (!isValidCleanEntry(entry)) errors.push(`customCdnAddrs entry "${entry}" is not a host or IP`);
   }
+  if (cfg.cleanIPPerSub !== undefined && (!Number.isInteger(cfg.cleanIPPerSub) || cfg.cleanIPPerSub < 0)) {
+    errors.push('cleanIPPerSub must be a whole number, 0 for every address');
+  }
+  if (cfg.cleanIPRotate !== undefined && !['off', 'fetch', 'daily'].includes(cfg.cleanIPRotate)) {
+    errors.push('cleanIPRotate must be off, fetch or daily');
+  }
   for (const url of cfg.cleanIPSources ?? []) {
     try {
       const u = new URL(url);

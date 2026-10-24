@@ -16,6 +16,7 @@ import { panelScript } from './script';
 import { authScript } from './authui';
 import { statsScript } from './statsui';
 import { backupScript } from './backupui';
+import { FRAGMENT_PRESETS, fragmentPresetScript } from './fragmentpresets';
 
 export function panelHTML(securePath: string, needsSetup: boolean): string {
   // The manifest and icons live under the secure path only (panel/manifest.ts);
@@ -168,6 +169,14 @@ input[type=file]{font:inherit;color:var(--mut);max-width:100%}
 .bk ul{margin:0;padding-inline-start:1.1rem}
 .bk li{margin:.2rem 0}
 .bk li.warn{color:var(--warn)} .bk li.bad{color:var(--bad)}
+.presets{margin-bottom:.85rem}
+.chips{display:flex;gap:.4rem;flex-wrap:wrap}
+.chip{all:unset;cursor:pointer;padding:.3rem .75rem;border:1px solid var(--line);border-radius:999px;
+  background:var(--raised);color:var(--fg);font-size:.8rem}
+.chip:hover{border-color:var(--acc)}
+.chip.on{background:var(--acc-soft);color:var(--acc);border-color:var(--acc);font-weight:600}
+.chip:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.stat .tilefix{font-size:.72rem;margin-top:.3rem;display:inline-block}
 .hit{outline:2px solid var(--acc);outline-offset:3px;border-radius:var(--r-ui)}
 #search{max-width:15rem}
 .login{max-width:26rem;margin:3rem auto}
@@ -228,10 +237,12 @@ body.simple .adv-only{display:none !important}
 <script>
 const SECURE_PATH = ${jsonForScript(securePath)};
 const GROUPS = ${jsonForScript(GROUPS)};
+const FRAG_PRESETS = ${jsonForScript(FRAGMENT_PRESETS)};
 ${panelScript()}
 ${authScript()}
 ${statsScript()}
 ${backupScript()}
+${fragmentPresetScript()}
 </script>
 </body></html>`;
 }

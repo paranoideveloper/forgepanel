@@ -153,6 +153,13 @@ export interface EdgeConfig {
   cleanIPRefresh: boolean;
   /** How many fresh random Cloudflare edge IPs to mint each refresh (0 = none). */
   cleanIPRandomCount: number;
+  /**
+   * Clean IPs per subscription fetch, the manual ones included; the rest are
+   * drawn from the refreshed store (cleanip/sample.ts). 0 = every address.
+   */
+  cleanIPPerSub: number;
+  /** How the stored IPs are drawn when cleanIPPerSub is set. */
+  cleanIPRotate: 'off' | 'fetch' | 'daily';
   /** Other subscription URLs whose configs are merged into this one (aggregator). */
   externalSubs: string[];
   customCdnAddrs: string[];
@@ -328,6 +335,13 @@ export function defaultConfig(): EdgeConfig {
     // ~30% of random CF-range IPs are live HTTP edges; mint 10 so a handful land
     // and the client's best-ping group can pick them (the dead ones are skipped).
     cleanIPRandomCount: 10,
+    // Off: an update must not change a subscription nobody touched.
+    cleanIPPerSub: 0,
+    // Daily rather than per fetch: clients auto-update every few hours, and a
+    // list that reshuffles each time drops the config the user picked. A draw
+    // per day and per subscriber still spreads a family over the pool and
+    // rotates a blocked set out by the next day.
+    cleanIPRotate: 'daily',
     externalSubs: [],
     customCdnAddrs: [],
     customCdnHost: '',

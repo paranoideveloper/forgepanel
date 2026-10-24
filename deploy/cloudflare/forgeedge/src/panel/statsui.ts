@@ -21,10 +21,10 @@ function fmtBytes(b) {
 // Numbers are wrapped LTR: in an RTL tile "12,345 / 100,000" would otherwise
 // render with its two halves swapped.
 function ltrHTML(s) { return '<bdi dir="ltr">' + esc(s) + '</bdi>'; }
-function noteTile(label, valueHTML, tone, note) {
+function noteTile(label, valueHTML, tone, note, actionHTML) {
   return '<div class="stat' + (tone ? ' ' + tone : '') + '">' +
     '<div class="k">' + esc(label) + '</div><div class="v">' + valueHTML + '</div>' +
-    (note ? '<div class="h">' + esc(note) + '</div>' : '') + '</div>';
+    (note ? '<div class="h">' + esc(note) + '</div>' : '') + (actionHTML || '') + '</div>';
 }
 // 100000 → "100k": the limit is a round figure, and a tile is narrow.
 function fmtCompact(n) { return n >= 1000 && n % 1000 === 0 ? (n / 1000) + 'k' : fmtNum(n); }
@@ -49,10 +49,13 @@ function statusTiles(status) {
   const e = status.entries;
   if (e) {
     const many = e.links > e.warnAbove;
+    // Too many: the fix is fewer clean IPs per fetch, one tap away.
     out.push(noteTile(e.scope === 'shared' ? 'کانفیگ در اشتراک' : 'کانفیگ بزرگ‌ترین اشتراک',
       ltrHTML(fmtNum(e.links)), many ? 'warn' : 'ok',
       many ? 'بالای ' + e.warnAbove + ' کانفیگ، برنامه‌ی موبایل کند یا هنگ می‌کند'
-           : 'آی‌پی‌ها × پورت‌ها × پروتکل‌ها، به‌علاوه‌ی بقیه'));
+           : 'آی‌پی‌ها × پورت‌ها × پروتکل‌ها، به‌علاوه‌ی بقیه',
+      many ? '<button type="button" class="linkbtn tilefix" onclick="jumpToField(\'cleanIPPerSub\')">' +
+        'محدود کردن آی‌پی در هر به‌روزرسانی</button>' : ''));
   }
   if (status.live) {
     out.push(noteTile('اتصال زنده', ltrHTML(fmtNum(status.live.sockets)), '', 'فقط همین نمونه‌ی Worker؛ تقریبی'));

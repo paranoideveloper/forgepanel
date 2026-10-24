@@ -27,6 +27,7 @@ import { parseChainProxy } from './edge/chain';
 import { warpNodes } from './warp/config';
 import type { WarpAccount } from './warp/account';
 import { loadCleanIPs } from './cleanip/list';
+import { storeEntriesFor } from './cleanip/sample';
 import { resolveDNS } from './dns/resolve';
 import {
   canonicalSubFormat, detectFormat, renderSubscription, classify,
@@ -68,10 +69,11 @@ export async function assembleNodes(
   ]);
 
   // Addresses to front the edge with: the Worker host itself, its resolved IPs,
-  // the refreshed clean-IP list, and any operator CDN fronts.
+  // the manual clean IPs, the refreshed store (all of it, or this fetch's share
+  // when cleanIPPerSub is set — cleanip/sample.ts), and any operator CDN fronts.
   const addresses: string[] = [
     ...resolved.ipv4, ...resolved.ipv6.map((ip) => `[${ip}]`),
-    ...cfg.cleanIPs, ...clean.entries, ...cfg.customCdnAddrs,
+    ...cfg.cleanIPs, ...storeEntriesFor(cfg, clean.entries, user?.sub_token ?? ''), ...cfg.customCdnAddrs,
   ];
 
   const edge = buildEdgeNodes({
