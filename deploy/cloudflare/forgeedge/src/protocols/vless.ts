@@ -3,16 +3,17 @@
  *
  * TCP is proxied through `cloudflare:sockets`. UDP is NOT: a Worker has no UDP
  * socket API at all, so the only UDP a Worker can honestly carry is DNS, which
- * it does by forwarding each datagram to DoH. Anything else (QUIC, WhatsApp/
- * FaceTime/Telegram calls) requires Backend Mode — see `backend.ts`. This is the
- * architectural constraint that shapes the whole product: the edge is a clean
- * TCP entry point, not a full proxy.
+ * it does by forwarding each datagram to DoH (udpdns.ts). Anything else (QUIC,
+ * WhatsApp/FaceTime/Telegram calls) requires Backend Mode — see `backend.ts`.
+ * This is the architectural constraint that shapes the whole product: the edge
+ * is a clean TCP entry point, not a full proxy.
  */
 
 import { getGlobalConfig } from '../config/runtime';
 import { HeaderReader, parseVlessHeader, vlessResponseHeader } from './framing';
 import { handleTCPOutbound } from './outbound';
-import { readableFromWebSocket, remoteWriter, safeCloseSocket, WS_OPEN, concatBytes } from './ws';
+import { readableFromWebSocket, remoteWriter, safeCloseSocket } from './ws';
+import { makeDnsRelay } from './udpdns';
 import { releaseConnection, type ConnHandle, type IngressCap } from './limits';
 import type { OutboundOptions } from './outbound';
 
@@ -107,7 +108,7 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
           throw new Error('UDP is only proxied for DNS (port 53); enable Backend Mode for full UDP');
         }
         isDns = true;
-        udpWrite = makeDnsRelay(server, responseHeader, opts.dohUpstream, log);
+        udpWrite = makeDnsRelay(server, 'vless', responseHeader, opts.dohUpstream, log);
         await udpWrite(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));
         return;
       }
@@ -135,49 +136,4 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
     log('client->remote pipe ended', String(e));
   });
 
-}
-
-/**
- * VLESS UDP framing is `[2-byte length][payload]…`. Each datagram is forwarded
- * to DoH and the reply is framed back the same way.
- */
-function makeDnsRelay(
-  ws: WebSocket,
-  responseHeader: Uint8Array,
-  dohUpstream: string,
-  log: (m: string, e?: string) => void,
-): (chunk: ArrayBuffer) => Promise<void> {
-  let headerSent = false;
-
-  const transform = new TransformStream<ArrayBuffer, Uint8Array>({
-    transform(chunk, controller) {
-      const view = new DataView(chunk);
-      let i = 0;
-      while (i + 2 <= chunk.byteLength) {
-        const len = view.getUint16(i);
-        if (i + 2 + len > chunk.byteLength) break;
-        controller.enqueue(new Uint8Array(chunk, i + 2, len));
-        i += 2 + len;
-      }
-    },
-  });
-
-  transform.readable.pipeTo(new WritableStream({
-    async write(query) {
-      const res = await fetch(dohUpstream || 'https://cloudflare-dns.com/dns-query', {
-        method: 'POST',
-        headers: { 'content-type': 'application/dns-message' },
-        body: query,
-      });
-      const answer = new Uint8Array(await res.arrayBuffer());
-      const size = new Uint8Array([(answer.length >> 8) & 0xff, answer.length & 0xff]);
-      if (ws.readyState !== WS_OPEN) return;
-      const framed = concatBytes(size, answer);
-      ws.send(headerSent ? framed : concatBytes(responseHeader, framed));
-      headerSent = true;
-    },
-  })).catch((e) => log('dns relay error', String(e)));
-
-  const writer = transform.writable.getWriter();
-  return async (chunk: ArrayBuffer) => { await writer.write(chunk); };
 }

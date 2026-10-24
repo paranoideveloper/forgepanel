@@ -162,8 +162,9 @@ export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHea
   const cmdIndex = 58;
   if (cmdIndex + 2 > bytes.length) return { ok: false, message: 'invalid SOCKS5 request data', incomplete: true };
   const command = bytes[cmdIndex];
-  if (command !== 1) {
-    return { ok: false, message: 'unsupported command, only TCP (CONNECT) is allowed' };
+  // CONNECT, and UDP ASSOCIATE for DNS only (checked against the port below).
+  if (command !== 1 && command !== 3) {
+    return { ok: false, message: 'unsupported command: only CONNECT (1), and UDP (3) for DNS, are accepted' };
   }
 
   const atype = bytes[cmdIndex + 1];
@@ -177,6 +178,9 @@ export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHea
   // The port and the CRLF after it, which the payload offset below steps over.
   if (read.next + 4 > bytes.length) return { ok: false, message: 'truncated port', incomplete: true };
   const portRemote = view.getUint16(read.next);
+  if (command === 3 && portRemote !== 53) {
+    return { ok: false, message: 'UDP is only proxied for DNS (port 53); enable Backend Mode for full UDP' };
+  }
 
   // Skip the port (2 bytes) and the trailing CRLF (2 bytes).
   return {

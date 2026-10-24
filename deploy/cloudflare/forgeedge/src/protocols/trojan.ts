@@ -1,9 +1,10 @@
 /**
  * Trojan over WebSocket, terminated at the edge.
  *
- * Trojan's wire format has no UDP ASSOCIATE that a Worker could serve, so only
- * CONNECT is accepted — `parseTrojanHeader` rejects anything else. Full UDP is
- * Backend Mode's job.
+ * CONNECT is proxied through `cloudflare:sockets`. UDP ASSOCIATE (command 3) is
+ * accepted only to port 53 and answered by DoH (udpdns.ts), since a Worker has
+ * no UDP socket; `parseTrojanHeader` refuses any other UDP. Full UDP is Backend
+ * Mode's job.
  */
 
 import { getGlobalConfig } from '../config/runtime';
@@ -11,6 +12,7 @@ import { HeaderReader, parseTrojanHeader } from './framing';
 import { handleTCPOutbound, type OutboundOptions } from './outbound';
 import { readableFromWebSocket, remoteWriter, safeCloseSocket, safeCloseWebSocket } from './ws';
 import { releaseConnection, type ConnHandle, type IngressCap } from './limits';
+import { makeDnsRelay } from './udpdns';
 
 export interface TrojanHandlerOptions {
   password: string;
@@ -19,6 +21,8 @@ export interface TrojanHandlerOptions {
   handle?: ConnHandle;
   /** The transport is a byte stream (XHTTP): see VlessHandlerOptions.byteStream. */
   byteStream?: boolean;
+  /** Where DNS-over-UDP (command 3, port 53) is forwarded. */
+  dohUpstream?: string;
   /** Bound on client-to-remote data queued for this connection (see ws.ts). */
   ingress?: IngressCap;
 }
@@ -62,8 +66,11 @@ export function trojanOverSocket(server: WebSocket, earlyData: string, opts: Tro
     safeCloseSocket(remote.value);
   });
 
+  let udpWrite: ((chunk: ArrayBuffer) => Promise<void>) | null = null;
+
   const sink = new WritableStream({
     async write(chunk: ArrayBuffer) {
+      if (udpWrite) return udpWrite(chunk);
       if (remote.value) return writeRemote(chunk);
 
       let parsed;
@@ -77,9 +84,15 @@ export function trojanOverSocket(server: WebSocket, earlyData: string, opts: Tro
       if (!parsed.ok) throw new Error(parsed.message);
 
       address = parsed.addressRemote;
-      tag = `${parsed.portRemote} tcp`;
+      tag = `${parsed.portRemote} ${parsed.command === 3 ? 'udp' : 'tcp'}`;
 
       const payload = new Uint8Array(chunk, parsed.rawDataIndex);
+      if (parsed.command === 3) {
+        // The rest of the stream is UDP frames, each one a DNS query.
+        udpWrite = makeDnsRelay(server, 'trojan', null, opts.dohUpstream ?? '', log);
+        await udpWrite(payload.slice().buffer);
+        return;
+      }
       await handleTCPOutbound(
         remote, parsed.addressRemote, parsed.portRemote,
         payload, server, null, opts.outbound, log,

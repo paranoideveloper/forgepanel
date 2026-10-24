@@ -127,7 +127,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
           uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, ingress,
         });
       }
-      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle, ingress });
+      return trojanOverWS(request, {
+        password: cfg.trojanPassword, outbound, handle: admit.handle, ingress, dohUpstream: cfg.dohUpstream,
+      });
     } catch (e) {
       // worker.ts turns any throw out of here into a bare 400, so without this
       // the slot leaks silently and the limiter becomes the outage.
@@ -159,6 +161,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
           } else {
             trojanOverSocket(sock, '', {
               password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true, ingress,
+              dohUpstream: cfg.dohUpstream,
             });
           }
         });

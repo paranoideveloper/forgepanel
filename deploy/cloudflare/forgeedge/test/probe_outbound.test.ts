@@ -16,13 +16,15 @@ import { handleTCPOutbound } from '../src/protocols/outbound';
 import { route } from '../src/router';
 import worker from '../src/worker';
 import { defaultConfig, KV_KEYS, type EdgeConfig } from '../src/config/schema';
+import { resetDnsCache } from '../src/dns/resolve';
 import { FakeWS, net, script, unscript, until, enc, dec, type Behaviour } from './_fakes';
 
 const SERVER_HELLO = new Uint8Array([0x16, 0x03, 0x03, 0x00, 0x7a, 0x02, 0x00, 0x00, 0x76, 0x03, 0x03]);
 const ALERT = new Uint8Array([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
 const realFetch = globalThis.fetch;
 
-beforeEach(resetHealthCache);
+// Both caches are per isolate, so per test file run: start each test empty.
+beforeEach(() => { resetHealthCache(); resetDnsCache(); });
 afterEach(() => { unscript(); globalThis.fetch = realFetch; });
 
 /** A TLS endpoint behind a socket: what it answers to the ClientHello (nothing: it hangs). */
