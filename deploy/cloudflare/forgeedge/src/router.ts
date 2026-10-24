@@ -37,6 +37,8 @@ import { handleTelegram } from './telegram/bot';
 import { getJSON } from './config/store';
 import { KV_KEYS } from './config/schema';
 import { type CanonicalFeed, emptyFeed } from './edge/feed';
+import { directoryFor } from './accounts/directory';
+import { statusForToken } from './accounts/status';
 
 /**
  * The decoy for unmatched paths.
@@ -194,7 +196,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
       // End-user onboarding page: /<securePath>/import/<sub_token>. Built from the
       // subscriber's own token — one-tap import + a QR, no admin secret exposed.
       const subToken = rest[0] ?? '';
-      return new Response(landingHTML(url.hostname, secrets.securePath, subToken, cfg.subTitle), {
+      // A user's token adds their account card; any other token gets the
+      // generic page unchanged, so it cannot tell which tokens exist.
+      const status = await statusForToken(env, cfg, subToken).catch(() => null);
+      return new Response(landingHTML(url.hostname, secrets.securePath, subToken, cfg.subTitle, status ?? undefined), {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -226,9 +231,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
 
     case 'telegram': {
       const feed = (await getJSON<CanonicalFeed>(env, KV_KEYS.feed)) ?? emptyFeed();
+      // The feed's users, or else the panel's own (no KV without users ever).
+      const dir = feed.users.length ? null : await directoryFor(env, cfg);
       return handleTelegram(request, {
         cfg, secrets, origin,
-        subTokens: feed.users.map((u) => u.sub_token),
+        subTokens: dir?.source === 'local' ? [...dir.byToken.keys()] : feed.users.map((u) => u.sub_token),
         rotateSecurePath: async () => (await rotateSecurePath(env, true)).securePath,
       });
     }

@@ -29,6 +29,7 @@ import { validateConfig, validateTypes } from '../config/validate';
 import { isValidCleanEntry } from '../cleanip/list';
 import { MAX_TOTAL as MAX_EXTERNAL_NODES } from '../edge/external';
 import { isNodeish } from '../edge/feed';
+import { checkUsersDoc } from '../accounts/users';
 import { VERSION } from '../version';
 
 export const BACKUP_FORMAT = 'forgeedge-backup';
@@ -97,10 +98,9 @@ interface Section {
 
 /**
  * The KV-backed parts besides config and secrets. Anything that gains its own
- * KV key gets a row here and is then exported and restored with the rest; per-
- * user accounts (forgeedge:users, as `users`) are the next one expected. A file
- * holding a section this version has no row for is still accepted, and that
- * section is reported as skipped — never stored unchecked.
+ * KV key gets a row here and is then exported and restored with the rest. A
+ * file holding a section this version has no row for is still accepted, and
+ * that section is reported as skipped — never stored unchecked.
  */
 const SECTIONS: Section[] = [
   {
@@ -111,6 +111,10 @@ const SECTIONS: Section[] = [
   {
     name: 'external', key: KV_KEYS.external, secret: true, check: checkExternal,
     count: (v) => listLength(isRecord(v) ? v.nodes : null),
+  },
+  {
+    name: 'users', key: KV_KEYS.users, secret: true, check: checkUsersDoc,
+    count: (v) => listLength(isRecord(v) ? v.users : null),
   },
 ];
 
@@ -238,6 +242,9 @@ export function planRestore(raw: unknown, current: CurrentState, restoreSecrets:
     // masked, and the identity unless it was asked for.
     const keep = new Set([...(takeIdentity ? [] : IDENTITY_PATHS), ...(withSecrets ? [] : CREDENTIAL_PATHS)]);
     for (const path of keep) setPath(m, path, structuredClone(getPath(own, path)));
+    // usersRev names this Worker's own state, never a file's; a restored users
+    // doc gets a fresh one below so every isolate reloads.
+    m.usersRev = current.cfg.usersRev;
     for (const path of [...IDENTITY_PATHS, ...CREDENTIAL_PATHS]) {
       if (!keep.has(path) && getPath(m, path) === MASK) {
         errors.push(`config.${path} is masked, but the file says it carries secrets`);
@@ -280,6 +287,13 @@ export function planRestore(raw: unknown, current: CurrentState, restoreSecrets:
     if (HEADER.has(name) || SECTIONS.some((s) => s.name === name)) continue;
     const v = file[name];
     sectionChanges.push({ name, action: 'skip', incoming: Array.isArray(v) ? v.length : null, current: null });
+  }
+
+  const users = writes.find((w) => w.name === 'users');
+  if (users && merged) {
+    const rev = `l.${randomToken(6)}`;
+    users.value = { ...(users.value as object), rev };
+    merged.usersRev = rev;
   }
 
   if (errors.length || !merged) {

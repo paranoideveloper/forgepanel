@@ -36,7 +36,7 @@ export interface TelegramContext {
   cfg: EdgeConfig;
   secrets: EdgeSecrets;
   origin: string;
-  /** Subscription tokens known to the edge, for `/subs`. */
+  /** Subscription tokens known to the edge (the feed's users, else the panel's), for `/subs`. */
   subTokens: string[];
   rotateSecurePath: () => Promise<string>;
 }
@@ -108,7 +108,7 @@ export async function handleTelegram(request: Request, ctx: TelegramContext): Pr
 
     case '/subs': {
       if (ctx.subTokens.length === 0) {
-        await send(token, chat, 'No users in the canonical feed yet. Push one from the ForgePanel VPS.');
+        await send(token, chat, 'No users yet. Add them on the Users page of the panel, or push them from the ForgePanel VPS.');
         break;
       }
       const lines = ctx.subTokens

@@ -2,6 +2,9 @@
 // prefixes and cursors, metadata, expirationTtl against a controllable clock,
 // per-operation counters, and injected failures. KV operation budgets are
 // asserted from these counters, not estimated.
+import { KV_KEYS, defaultConfig, type EdgeConfig } from '../src/config/schema';
+import { migrateConfig } from '../src/config/store';
+import { legacyPasswordHash } from '../src/common/password';
 
 interface Entry {
   value: string;
@@ -93,4 +96,25 @@ export class FakeKV {
 
 export function envOf(kv: FakeKV, extra: Record<string, unknown> = {}): never {
   return { KV: kv, ...extra } as never;
+}
+
+export const TEST_PATH = 'abcdefghjkmnpqrs23456789';
+export const TEST_TOKEN = 'deploy-push-token-0123456789';
+export const SHARED_UUID = '11111111-2222-4333-8444-555555555555';
+
+/** A configured Worker: the default config with a fixed identity, plus anything given. */
+export function testConfig(over: Partial<EdgeConfig> = {}): EdgeConfig {
+  return migrateConfig({ ...defaultConfig(), vlessUUID: SHARED_UUID, trojanPassword: 'shared-pass', wsPathSalt: 'salt', ...over });
+}
+
+/** A Worker's KV: config, secrets (password owner-password-123) and extra keys. */
+export function workerKV(cfg: EdgeConfig, extra: Record<string, unknown> = {}): FakeKV {
+  return new FakeKV({
+    [KV_KEYS.config]: cfg,
+    [KV_KEYS.secrets]: {
+      securePath: TEST_PATH, sessionKey: 'session-key', feedPushToken: TEST_TOKEN,
+      adminSalt: 'salt', adminHash: legacyPasswordHash('salt', 'owner-password-123'), createdAt: 'x', rotatedAt: 'x',
+    },
+    ...extra,
+  });
 }

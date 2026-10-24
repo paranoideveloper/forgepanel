@@ -84,7 +84,7 @@ function controlHTML(f) {
 }
 
 function renderNav() {
-  const items = [{ id: 'overview', t: 'نمای کلی' }];
+  const items = [{ id: 'overview', t: 'نمای کلی' }, { id: 'users', t: 'کاربران' }];
   if (SIMPLE) {
     items.push({ id: 'essentials', t: 'تنظیمات' });
   } else {
@@ -160,7 +160,7 @@ function expertPane() {
 }
 
 function renderPanes() {
-  const parts = [overviewPane()];
+  const parts = [overviewPane(), usersPaneHTML()];
   if (SIMPLE) {
     parts.push(essentialsPane());
   } else {
@@ -238,6 +238,7 @@ function showPane(id) {
   document.querySelectorAll('[data-pane]').forEach((s) => { s.hidden = s.dataset.pane !== id; });
   document.querySelectorAll('#nav .navitem').forEach((b) => b.classList.toggle('on', b.dataset.go === id));
   window.scrollTo({ top: 0 });
+  if (id === 'users') usersShown();
 }
 // Open the pane holding a field and point at it; a field Simple mode does not
 // show switches to Advanced first.
@@ -406,6 +407,7 @@ function wirePane() {
   wireAccountPane();
   wireBackupPane();
   wireFragmentPresets();
+  wireUsersPane();
   bind('storeWarp', async () => {
     try {
       await api('/warp/accounts', {

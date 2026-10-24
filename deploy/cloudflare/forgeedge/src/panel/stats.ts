@@ -14,6 +14,8 @@ import { limiterSnapshot } from '../protocols/limits';
 import { accountUsage, type UsageReport } from '../deploy/analytics';
 import type { CfCredentials } from '../deploy/cloudflare';
 import type { PanelContext } from './handler';
+import { loadUsageBase } from '../accounts/fold';
+import type { UsageDoc } from '../accounts/types';
 
 /** Past this many entries a subscription starts to hang mobile clients. */
 export const ENTRY_WARN_ABOVE = 100;
@@ -31,7 +33,7 @@ export interface TrafficStats {
   users: number;
   /** Sum of the feed's used_traffic: the panel's own accounting, in bytes. */
   usedBytes: number;
-  /** Bytes the edge itself carried, once per-user accounting exists. */
+  /** Bytes the edge itself carried (accounts/fold.ts); null on a Worker without users. */
   edgeBytes: number | null;
 }
 
@@ -56,12 +58,16 @@ export interface PanelStats {
 }
 
 /**
- * The hook for per-user edge byte accounting. Nothing meters edge bytes yet, so
- * it reports null; the accounting, when it lands, answers here and the panel's
- * tile appears without further UI work.
+ * The bytes the edge itself carried, from the folded per-user accounting
+ * (accounts/fold.ts): lifetime plus the days not archived yet. Null on a Worker
+ * that never had users, which meters nothing.
  */
-export function edgeUsageBytes(): number | null {
-  return null;
+export function edgeUsageBytes(base: UsageDoc | null): number | null {
+  if (!base) return null;
+  let n = 0;
+  for (const t of Object.values(base.life)) n += t[0] + t[1];
+  for (const days of Object.values(base.open)) for (const t of Object.values(days)) n += t[0] + t[1];
+  return n;
 }
 
 /**
@@ -76,14 +82,14 @@ export function liveSockets(limitsEnabled: boolean): LiveSockets | null {
   return { sockets: snap.totalLive, ips: snap.ips };
 }
 
-export function trafficStats(feed: CanonicalFeed): TrafficStats {
+export function trafficStats(feed: CanonicalFeed, base: UsageDoc | null = null): TrafficStats {
   let usedBytes = 0;
   for (const u of feed.users) {
     if (typeof u.used_traffic === 'number' && Number.isFinite(u.used_traffic) && u.used_traffic > 0) {
       usedBytes += u.used_traffic;
     }
   }
-  return { users: feed.users.length, usedBytes, edgeBytes: edgeUsageBytes() };
+  return { users: feed.users.length, usedBytes, edgeBytes: edgeUsageBytes(base) };
 }
 
 /**
@@ -121,14 +127,15 @@ function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
 export async function panelStats(
   ctx: PanelContext, feed: CanonicalFeed, creds: CfCredentials | null,
 ): Promise<PanelStats> {
-  const [usage, entries] = await Promise.all([
+  const [usage, entries, base] = await Promise.all([
     creds ? accountUsage(creds) : Promise.resolve(null),
     within(entryCount(ctx, feed), ENTRY_TIMEOUT_MS),
+    loadUsageBase(ctx.env, ctx.cfg),
   ]);
   return {
     usage,
     live: liveSockets(ctx.cfg.limits?.enabled === true),
-    traffic: trafficStats(feed),
+    traffic: trafficStats(feed, base),
     entries,
   };
 }

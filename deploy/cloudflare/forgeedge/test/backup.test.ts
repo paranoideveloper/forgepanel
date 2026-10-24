@@ -12,6 +12,7 @@ import { resetThrottle } from '../src/panel/throttle';
 import { MASK, MAX_BACKUP_BYTES } from '../src/panel/backup';
 import { GROUPS } from '../src/panel/fields';
 import { panelHTML } from '../src/panel/ui';
+import { mintUser } from '../src/accounts/users';
 import { statsScript } from '../src/panel/statsui';
 import { backupScript } from '../src/panel/backupui';
 
@@ -309,6 +310,7 @@ describe('preview', () => {
       { name: 'cleanIPs', action: 'replace', incoming: 2, current: 1 },
       { name: 'warp', action: 'replace', incoming: 1, current: null },
       { name: 'external', action: 'replace', incoming: 1, current: null },
+      { name: 'users', action: 'keep', incoming: null, current: null },
     ]);
     expect(s.writes).toBe(4);
     expect(w.kv.puts).toBe(0);
@@ -411,11 +413,35 @@ describe('apply', () => {
 
   test('a file carrying a section this version does not store is accepted and that section skipped', async () => {
     const w = worker(TARGET);
-    const file = { ...(await exportFrom(worker(SOURCE))), users: [{ id: 'u1' }, { id: 'u2' }] };
+    const file = { ...(await exportFrom(worker(SOURCE))), health: [{ id: 'h1' }, { id: 'h2' }] };
     const { json } = await restore(w, file);
     expect(json.success).toBe(true);
-    expect(json.body.summary.sections).toContainEqual({ name: 'users', action: 'skip', incoming: 2, current: null });
-    expect([...w.kv.store.keys()].some((k) => k.includes('users'))).toBe(false);
+    expect(json.body.summary.sections).toContainEqual({ name: 'health', action: 'skip', incoming: 2, current: null });
+    expect([...w.kv.store.keys()].some((k) => k.includes('health'))).toBe(false);
+  });
+
+  test('local users travel in a full file, and the restored doc gets a fresh usersRev', async () => {
+    const users = {
+      v: 1, rev: 'l.source',
+      users: [mintUser('aaaaaaaaaa', 'ana', { limitGB: 5 }, Date.UTC(2026, 9, 1))],
+    };
+    const source = worker({ ...SOURCE, cfg: { ...SOURCE.cfg, usersRev: 'l.source' }, sections: { ...SOURCE.sections, [KV_KEYS.users]: users } });
+    const redacted = await exportFrom(source);
+    expect(redacted.users).toBeUndefined();
+    const full = await exportFrom(source, true);
+    expect(full.users.users[0].name).toBe('ana');
+
+    const w = worker(TARGET);
+    const { json } = await restore(w, full);
+    expect(json.body.written).toContain('users');
+    const rev = stored(w, KV_KEYS.config).usersRev;
+    expect(rev).toMatch(/^l\./);
+    expect(rev).not.toBe('l.source');
+    expect(stored(w, KV_KEYS.users)).toEqual({ ...users, rev });
+
+    const broken = structuredClone(full);
+    broken.users.users[0].uuid = '';
+    expect((await restore(w, broken)).json.message).toContain('users[0]');
   });
 
   test('the API envelope a curl download saves is taken as the file', async () => {

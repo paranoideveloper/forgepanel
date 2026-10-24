@@ -111,6 +111,8 @@ export interface Principal {
   route: Route;
   /** '' when the principal has none of its own. */
   uuid: string;
+  /** A local user's Trojan password, to mint their links; never shown anywhere. */
+  tpw?: string;
   th: string;
   pt: string;
   rz?: ResetSnap;

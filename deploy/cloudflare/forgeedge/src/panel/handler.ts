@@ -12,11 +12,14 @@ import { KV_KEYS } from '../config/schema';
 import { HttpStatus, respond, safeError } from '../common/http';
 import { clearSessionCookie } from '../auth';
 import {
-  loadConfig, saveConfig, rotateSecurePath, migrateConfig, getJSON, putJSON,
+  loadConfig, saveConfig, rotateSecurePath, migrateConfig, getJSON, getJSONStrict, putJSON,
 } from '../config/store';
 import { handleLogin, handleLogout, handlePasswordSet, identifyCaller } from './authapi';
 import { panelStats } from './stats';
 import { handleBackupExport, handleBackupRestore } from './backupapi';
+import { handleUsersAPI } from './users_api';
+import { directoryFor, updateFeedIndex } from '../accounts/directory';
+import { loadUsageBase } from '../accounts/fold';
 import { loadCleanIPs, refreshCleanIPs, isValidCleanEntry } from '../cleanip/list';
 import { refreshExternalSubs, loadExternalNodes } from '../edge/external';
 import { probeCleanIP } from '../cleanip/probe';
@@ -68,6 +71,10 @@ export async function handlePanelAPI(
     return respond(false, HttpStatus.UNAUTHORIZED, 'Unauthorized.');
   }
 
+  if (route === 'users' || route.startsWith('users/') || route === 'usage') {
+    return handleUsersAPI(request, segments, ctx);
+  }
+
   switch (route) {
     case 'password':
       return handlePasswordSet(request, ctx, caller);
@@ -80,6 +87,8 @@ export async function handlePanelAPI(
       const creds = credentials(env);
       const base = `${ctx.origin}/${secrets.securePath}`;
       const stats = await panelStats(ctx, feed, creds);
+      // Without users ever, both resolve with no KV operation.
+      const [dir, usage] = await Promise.all([directoryFor(env, ctx.cfg), loadUsageBase(env, ctx.cfg)]);
       return respond(true, HttpStatus.OK, undefined, {
         version: VERSION,
         // The last update check (cron or the Tools button), judged against the
@@ -100,7 +109,12 @@ export async function handlePanelAPI(
         feedPushToken: secrets.feedPushToken,
         securePathRotatedAt: secrets.rotatedAt,
         backendMode: ctx.cfg.backend.enabled ? ctx.cfg.backend.url : 'off',
-        users: feed.users.length,
+        users: feed.users.length || dir.count,
+        accounts: {
+          source: dir.source, users: dir.count, dormant: dir.dormant,
+          sharedAccess: ctx.cfg.accounts.sharedAccess, sharedOn: dir.sharedOn,
+          foldAt: usage?.at ?? null, flushMs: usage?.flushMs ?? null,
+        },
         feedGeneratedAt: feed.generated_at,
         cleanIPs: { count: clean.entries.length, updatedAt: clean.updatedAt },
         externalSubs: { count: external.length, sources: ctx.cfg.externalSubs.length },
@@ -121,6 +135,10 @@ export async function handlePanelAPI(
         const raw = await request.json().catch(() => null);
         if (!raw || typeof raw !== 'object') return respond(false, HttpStatus.BAD_REQUEST, 'Body must be a config object.');
         const merged = migrateConfig(raw as Partial<EdgeConfig>);
+        // usersRev is server-managed: a stale draft or the bot's
+        // read-modify-write must never move it back.
+        const stored = await getJSONStrict<Partial<EdgeConfig>>(env, KV_KEYS.config).catch(() => null);
+        merged.usersRev = typeof stored?.usersRev === 'string' ? stored.usersRev : ctx.cfg.usersRev;
         const errors = validateConfig(merged);
         if (errors.length) return respond(false, HttpStatus.BAD_REQUEST, errors.join('; '), { errors });
         await saveConfig(env, merged, 'panel');
@@ -244,6 +262,15 @@ export async function handlePanelAPI(
   }
 }
 
+/** The feed is stored either way; an index that fails to update catches up on the next push. */
+async function indexFeed(env: Env, feed: CanonicalFeed): Promise<void> {
+  try {
+    await updateFeedIndex(env, feed);
+  } catch (e) {
+    console.log('[forgeedge] feed index not updated:', safeError(e));
+  }
+}
+
 /** Accept a canonical feed push from the ForgePanel VPS. */
 export async function handleFeedPush(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST' && request.method !== 'PUT') {
@@ -255,6 +282,7 @@ export async function handleFeedPush(request: Request, env: Env): Promise<Respon
     return respond(false, HttpStatus.BAD_REQUEST, warnings.join('; '), { warnings });
   }
   await putJSON(env, KV_KEYS.feed, feed);
+  await indexFeed(env, feed);
   return respond(true, HttpStatus.OK, 'Feed accepted.', {
     users: feed.users.length,
     sharedNodes: feed.shared_nodes?.length ?? 0,
@@ -275,6 +303,7 @@ export async function pullFeed(env: Env, cfg: EdgeConfig): Promise<{ ok: boolean
       return { ok: false, detail: warnings.join('; ') };
     }
     await putJSON(env, KV_KEYS.feed, feed);
+    await indexFeed(env, feed);
     return { ok: true, detail: `pulled ${feed.users.length} user(s)` };
   } catch (e) {
     return { ok: false, detail: safeError(e) };

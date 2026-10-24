@@ -18,6 +18,8 @@ export interface EdgeIdentity {
   trojanPassword: string;
   /** Used to derive stable, unguessable WebSocket paths per subscriber. */
   subjectKey: string;
+  /** A local user's own path segment (accounts/); replaces the derived digest. */
+  pathToken?: string;
 }
 
 /**
@@ -27,7 +29,8 @@ export interface EdgeIdentity {
  * segment only, so the digest is decoration for DPI — and that is deliberate:
  * making it stable is worth more to users than making it random.
  */
-export function wsPath(kind: 'vl' | 'tr' | 'xv' | 'xt', salt: string, subject: string): string {
+export function wsPath(kind: 'vl' | 'tr' | 'xv' | 'xt', salt: string, subject: string, pathToken?: string): string {
+  if (pathToken) return `/${kind}/${pathToken}`;
   const digest = sha256Hex(`${salt}|${subject}|${kind}`).slice(0, 24);
   return `/${kind}/${digest}`;
 }
@@ -126,7 +129,7 @@ export function buildEdgeNodes(input: BuildEdgeNodesInput): Node[] {
           port,
           transport: {
             network: 'ws',
-            path: wsPath(kind, cfg.wsPathSalt, identity.subjectKey),
+            path: wsPath(kind, cfg.wsPathSalt, identity.subjectKey, identity.pathToken),
             host,
             // 0-RTT: the first client bytes ride in the WebSocket subprotocol
             // header, saving a round trip on every new connection.
@@ -177,7 +180,7 @@ export function buildEdgeNodes(input: BuildEdgeNodesInput): Node[] {
           encryption: 'none',
           transport: {
             network: 'xhttp',
-            path: wsPath('xv', cfg.wsPathSalt, identity.subjectKey),
+            path: wsPath('xv', cfg.wsPathSalt, identity.subjectKey, identity.pathToken),
             host,
             xhttp_mode: 'stream-one',
           },

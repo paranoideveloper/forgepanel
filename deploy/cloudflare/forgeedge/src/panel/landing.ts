@@ -9,6 +9,7 @@
  */
 
 import { qrSvg } from './qr';
+import type { StatusView, UserState } from '../accounts/types';
 
 interface ImportTarget {
   label: string;
@@ -38,7 +39,61 @@ function esc(s: string): string {
   ));
 }
 
-export function landingHTML(host: string, securePath: string, subToken: string, title: string): string {
+const STATE: Record<UserState, [string, string]> = {
+  active: ['فعال', '#27D17C'],
+  not_started: ['هنوز شروع نشده', '#27D17C'],
+  disabled: ['غیرفعال', '#F5A524'],
+  expired: ['منقضی شده', '#F31260'],
+  limited: ['حجم تمام شده', '#F31260'],
+  requests: ['سقف اتصال پر شده', '#F31260'],
+};
+
+function fmtBytes(n: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
+}
+
+const ltr = (s: string) => `<bdi dir="ltr">${esc(s)}</bdi>`;
+
+function ago(ms: number, now: number): string {
+  if (!ms) return 'هنوز وصل نشده';
+  const h = Math.floor((now - ms) / 3_600_000);
+  if (h < 1) return 'کمتر از یک ساعت پیش';
+  if (h < 24) return `${ltr(String(h))} ساعت پیش`;
+  return `${ltr(String(Math.floor(h / 24)))} روز پیش`;
+}
+
+/**
+ * The account card: state, usage against the cap, days left, next reset and a
+ * coarse last-seen. Only the fields of StatusView, which holds nothing secret.
+ * Styled inline so a page without it keeps today's bytes exactly.
+ */
+function statusHTML(s: StatusView, now: number): string {
+  const [label, color] = STATE[s.state];
+  const pct = s.limit > 0 ? Math.min(100, Math.floor((s.used * 100) / s.limit)) : 0;
+  const days = s.daysLeft !== null
+    ? `${ltr(String(s.daysLeft))} روز مانده`
+    : s.holdDays ? `از اولین اتصال ${ltr(String(s.holdDays))} روز` : 'بدون تاریخ انقضا';
+  const row = (k: string, v: string) =>
+    `<div style="display:flex;justify-content:space-between;gap:12px;margin-top:8px"><span style="color:var(--mut)">${k}</span><span>${v}</span></div>`;
+  return `<div class="card" dir="rtl" lang="fa">` +
+    `<div style="display:flex;justify-content:space-between;align-items:center"><strong>وضعیت اشتراک</strong>` +
+    `<span style="color:${color};font-weight:600">${label}</span></div>` +
+    row('مصرف', `${ltr(fmtBytes(s.used))} از ${s.limit > 0 ? ltr(fmtBytes(s.limit)) : 'نامحدود'}`) +
+    (s.limit > 0 ? `<div style="height:6px;background:var(--line);border-radius:6px;margin-top:6px;overflow:hidden">` +
+      `<div style="height:100%;width:${pct}%;background:${pct >= 90 ? '#F31260' : 'var(--acc)'}"></div></div>` : '') +
+    row('اعتبار', days) +
+    (s.nextReset ? row('صفر شدن مصرف', ltr(new Date(s.nextReset).toISOString().slice(0, 10))) : '') +
+    row('آخرین اتصال', ago(s.lastSeen, now)) +
+    `<p class="hint">تقریبی است و با کمی تأخیر به‌روز می‌شود.</p></div>\n  `;
+}
+
+export function landingHTML(
+  host: string, securePath: string, subToken: string, title: string, status?: StatusView, now = Date.now(),
+): string {
   const subUrl = `https://${host}/${securePath}/sub/${subToken}`;
   const buttons = TARGETS.map((t) =>
     `<a class="app" href="${esc(t.link(subUrl))}">${esc(t.label)}</a>`).join('');
@@ -72,7 +127,7 @@ export function landingHTML(host: string, securePath: string, subToken: string, 
 </style></head><body><div class="wrap">
   <h1>${esc(title)}</h1>
   <p class="sub">Add this subscription to your app — tap a button, or scan the code.</p>
-  <div class="card">
+  ${status ? statusHTML(status, now) : ''}<div class="card">
     <div class="qr">${qrSvg(subUrl)}</div>
     <div class="urlrow">
       <input id="url" value="${esc(subUrl)}" readonly onclick="this.select()">

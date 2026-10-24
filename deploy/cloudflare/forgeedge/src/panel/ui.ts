@@ -17,6 +17,7 @@ import { authScript } from './authui';
 import { statsScript } from './statsui';
 import { backupScript } from './backupui';
 import { FRAGMENT_PRESETS, fragmentPresetScript } from './fragmentpresets';
+import { usersScript } from './users_ui';
 
 export function panelHTML(securePath: string, needsSetup: boolean): string {
   // The manifest and icons live under the secure path only (panel/manifest.ts);
@@ -177,6 +178,35 @@ input[type=file]{font:inherit;color:var(--mut);max-width:100%}
 .chip.on{background:var(--acc-soft);color:var(--acc);border-color:var(--acc);font-weight:600}
 .chip:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .stat .tilefix{font-size:.72rem;margin-top:.3rem;display:inline-block}
+/* Users pane. #panes may shrink below its content, or a wide table would widen
+   the whole page on a phone instead of scrolling inside .uwrap. */
+#panes{min-width:0}
+.utools{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-bottom:.8rem}
+.utools input{flex:1;min-width:10rem}
+.utools select{width:auto}
+.uwrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-ui)}
+.utable{width:100%;border-collapse:collapse;font-size:.82rem}
+.utable th{font-weight:600;color:var(--mut);text-align:right;padding:.5rem;border-bottom:1px solid var(--line);white-space:nowrap}
+.utable td{padding:.5rem;border-bottom:1px solid var(--line);vertical-align:top}
+.utable tr:last-child td{border-bottom:0}
+.utable bdi{white-space:nowrap}
+.utable tr.off td,.utable tr.dormant td{opacity:.55}
+.utable tr.pinned td{background:var(--raised)}
+.uact{white-space:nowrap}
+.uact .linkbtn{margin-inline-start:.55rem;font-size:.78rem}
+.unote{font-size:.72rem;color:var(--dim)}
+.ubar{height:4px;background:var(--line);border-radius:999px;margin-top:.3rem;min-width:5rem;overflow:hidden}
+.ubar i{display:block;height:100%;background:var(--acc)}
+.ubar i.hot{background:var(--bad)}
+.udot{display:inline-block;width:.5rem;height:.5rem;border-radius:50%;background:var(--ok);margin-inline-end:.35rem}
+.ubanner{border:1px solid var(--line);background:var(--raised);border-radius:var(--r-ui);padding:.6rem .8rem;margin-bottom:.7rem;font-size:.83rem}
+.ubanner.bad{border-color:var(--bad);color:var(--bad)}
+.uform{border:1px solid var(--line);border-radius:var(--r-ui);padding:.8rem;margin-bottom:.9rem}
+.uform h3{font-size:.92rem;margin:0 0 .6rem}
+.uform .chips{margin:.35rem 0 .7rem}
+.urow{display:flex;gap:.4rem}
+.ubulk{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center;position:sticky;top:4rem;z-index:5;background:var(--card);
+  border:1px solid var(--acc);border-radius:var(--r-ui);padding:.5rem .7rem;margin-bottom:.7rem}
 .hit{outline:2px solid var(--acc);outline-offset:3px;border-radius:var(--r-ui)}
 #search{max-width:15rem}
 .login{max-width:26rem;margin:3rem auto}
@@ -243,6 +273,7 @@ ${authScript()}
 ${statsScript()}
 ${backupScript()}
 ${fragmentPresetScript()}
+${usersScript()}
 </script>
 </body></html>`;
 }

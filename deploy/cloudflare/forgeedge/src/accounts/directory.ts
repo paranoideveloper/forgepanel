@@ -21,11 +21,12 @@
 
 import type { Env } from '../env';
 import { type EdgeConfig, KV_KEYS } from '../config/schema';
-import { getJSONStrict } from '../config/store';
+import { getJSON, getJSONStrict, putJSON } from '../config/store';
 import { sha224Hex, sha256Hex } from '../common/sha';
 import type { CanonicalFeed } from '../edge/feed';
 import { wsPath } from '../edge/nodes';
 import { registry } from './usage';
+import { bumpUsersRev } from './users';
 import type {
   FeedIndexDoc, FeedIndexEntry, LocalUser, LocalUsersDoc, Principal,
 } from './types';
@@ -75,7 +76,7 @@ export function localPrincipal(u: LocalUser): Principal {
   return {
     uid: u.id, kind: 'local', name: u.name, token: u.token, on: u.on, exp: u.exp, hold: u.hold, rd: u.rd,
     created: u.created, limit: u.limit, rq: u.rq, dev: u.dev, conc: u.conc, route: u.route,
-    uuid: u.uuid.toLowerCase(), th: u.th, pt: u.pt, rz: u.rz,
+    uuid: u.uuid.toLowerCase(), tpw: u.tpw, th: u.th, pt: u.pt, rz: u.rz,
   };
 }
 
@@ -291,4 +292,20 @@ export function buildFeedIndex(feed: CanonicalFeed, prev: FeedIndexDoc | null): 
     e.id, e.token, e.on, e.exp, e.limit, Math.floor(e.used / USED_GRANULE), e.uuid, e.tp, e.th, e.acked, e.ackedEpoch, e.dev, e.rq,
   ]))).slice(0, 16);
   return { v: 1, digest, users };
+}
+
+/**
+ * Re-index the feed after a push or pull. The index and a new usersRev are
+ * written only when an identity or a policy changed, so a push that changes
+ * only nodes or a little traffic costs no write beyond the feed itself; a feed
+ * that has never had users costs none at all.
+ */
+export async function updateFeedIndex(env: Env, feed: CanonicalFeed): Promise<boolean> {
+  const prev = await getJSON<FeedIndexDoc>(env, KV_KEYS.feedidx);
+  const next = buildFeedIndex(feed, prev);
+  if (prev ? prev.digest === next.digest : next.users.length === 0) return false;
+  await putJSON(env, KV_KEYS.feedidx, next);
+  const cfg = await bumpUsersRev(env, `f.${next.digest}`, 'feed');
+  primeDirectory(env, cfg, { feedidx: next });
+  return true;
 }
