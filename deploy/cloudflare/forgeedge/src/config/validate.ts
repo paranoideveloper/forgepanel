@@ -41,6 +41,9 @@ export function validateConfig(cfg: EdgeConfig): string[] {
     errors.push('vlessUUID is not a valid UUID');
   }
   if (cfg.xhttp !== undefined && typeof cfg.xhttp !== 'boolean') errors.push('xhttp must be true or false');
+  if (cfg.blockMailSubmission !== undefined && typeof cfg.blockMailSubmission !== 'boolean') {
+    errors.push('blockMailSubmission must be true or false');
+  }
   if (cfg.subPattern !== undefined && !['off', 'only', 'both'].includes(cfg.subPattern)) {
     errors.push('subPattern must be off, only or both');
   }

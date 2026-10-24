@@ -78,6 +78,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
     proxyIPs: cfg.proxyIPs,
     nat64Prefixes: cfg.nat64Prefixes,
     dohUpstream: cfg.dohUpstream,
+    // The names this Worker answers on: a client asking for one is asking the
+    // Worker to dial itself, which only a relay can do.
+    workerHosts: cfg.customDomain ? [url.hostname, cfg.customDomain] : [url.hostname],
+    blockMailSubmission: cfg.blockMailSubmission,
   };
 
   // --- 1. data path -------------------------------------------------------

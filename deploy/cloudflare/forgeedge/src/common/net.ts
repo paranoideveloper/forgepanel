@@ -65,6 +65,97 @@ export function dialHost(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
 
+/**
+ * A dotted-quad IPv4 literal as an unsigned 32-bit integer, or null. No prefix
+ * suffix and no shorthand: this is for judging an address, where reading
+ * `10.1` as an IP would be a guess.
+ */
+export function ipv4ToInt(address: string): number | null {
+  const parts = address.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p) || Number(p) > 255) return null;
+    n = n * 256 + Number(p);
+  }
+  return n;
+}
+
+/**
+ * An IPv6 literal as its eight 16-bit groups, or null. Takes the bracketed link
+ * form, `::` compression, a dotted IPv4 tail (`::ffff:192.0.2.1`) and a zone
+ * suffix (`fe80::1%eth0`, judged without the zone).
+ */
+export function ipv6ToGroups(address: string): number[] | null {
+  let s = address.startsWith('[') && address.endsWith(']') ? address.slice(1, -1) : address;
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  if (!s.includes(':')) return null;
+
+  const lastColon = s.lastIndexOf(':');
+  const tail = s.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const v4 = ipv4ToInt(tail);
+    if (v4 === null) return null;
+    s = `${s.slice(0, lastColon + 1)}${(v4 >>> 16).toString(16)}:${(v4 & 0xffff).toString(16)}`;
+  }
+
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const groups = (h: string): number[] | null => {
+    if (h === '') return [];
+    const out: number[] = [];
+    for (const g of h.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  const head = groups(halves[0]);
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const rest = groups(halves[1]);
+  if (!rest || head.length + rest.length > 7) return null;
+  return [...head, ...new Array<number>(8 - head.length - rest.length).fill(0), ...rest];
+}
+
+/** The IPv4 inside an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`), or null. */
+export function mappedIPv4(groups: number[]): number | null {
+  for (let i = 0; i < 5; i++) if (groups[i] !== 0) return null;
+  if (groups[5] !== 0xffff) return null;
+  return groups[6] * 0x10000 + groups[7];
+}
+
+/** `a.b.c.d/n` as [base, bits]. For constant tables: a malformed entry throws. */
+export function cidr4(cidr: string): [number, number] {
+  const [base, bits] = cidr.split('/');
+  const n = ipv4ToInt(base);
+  if (n === null || !/^\d{1,2}$/.test(bits) || Number(bits) > 32) throw new Error(`bad IPv4 CIDR ${cidr}`);
+  return [n, Number(bits)];
+}
+
+/** `v6::/n` as [groups, bits]. For constant tables: a malformed entry throws. */
+export function cidr6(cidr: string): [number[], number] {
+  const [base, bits] = cidr.split('/');
+  const g = ipv6ToGroups(base);
+  if (!g || !/^\d{1,3}$/.test(bits) || Number(bits) > 128) throw new Error(`bad IPv6 CIDR ${cidr}`);
+  return [g, Number(bits)];
+}
+
+export function inCidr4(ip: number, [base, bits]: [number, number]): boolean {
+  if (bits === 0) return true;
+  const mask = (0xffffffff << (32 - bits)) >>> 0;
+  return ((ip & mask) >>> 0) === ((base & mask) >>> 0);
+}
+
+export function inCidr6(groups: number[], [base, bits]: [number[], number]): boolean {
+  for (let i = 0, left = bits; i < 8 && left > 0; i++, left -= 16) {
+    const mask = left >= 16 ? 0xffff : (0xffff << (16 - left)) & 0xffff;
+    if ((groups[i] & mask) !== (base[i] & mask)) return false;
+  }
+  return true;
+}
+
 /** Randomly upper-case letters of a hostname — a cheap SNI-casing jitter. */
 export function randomUpperCase(s: string): string {
   let out = '';

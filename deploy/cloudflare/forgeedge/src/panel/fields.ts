@@ -101,6 +101,8 @@ export const GROUPS: readonly Group[] = [
         help: 'off مستقیم وصل می‌شود و به سایت‌های روی Cloudflare نمی‌رسد. برای باز شدن ChatGPT روی proxyip بگذار.' },
       { path: 'proxyIPs', label: 'رله‌های Proxy IP', kind: 'lines' },
       { path: 'nat64Prefixes', label: 'پیشوندهای NAT64', kind: 'lines' },
+      { path: 'blockMailSubmission', label: 'بستن پورت‌های ایمیل ۴۶۵/۵۸۷', kind: 'bool',
+        help: 'پورت ۲۵ و آدرس‌های داخلی (LAN و loopback) همیشه رد می‌شوند. روشن: اتصال به پورت‌های ارسال ایمیل ۴۶۵ و ۵۸۷ هم رد می‌شود تا از این Worker برای اسپم استفاده نشود و حساب Cloudflare به خطر نیفتد.' },
       { path: 'chainProxy', label: 'زنجیره پروکسی (URI)', kind: 'text',
         placeholder: 'vless://… | trojan://… | ss://… | socks5://… | http://…',
         help: 'ترافیک را از یک سرور بالادست ثابت خارج می‌کند، پس آی‌پی خروجی همانی است که تو انتخاب می‌کنی نه Cloudflare.' },

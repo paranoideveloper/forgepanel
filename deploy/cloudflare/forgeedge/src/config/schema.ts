@@ -163,6 +163,11 @@ export interface EdgeConfig {
   proxyIPMode: ProxyIPMode;
   proxyIPs: string[];
   nat64Prefixes: string[];
+  /**
+   * Also refuse outbound 465/587 (mail submission). Port 25 is refused always;
+   * see protocols/dialguard.ts.
+   */
+  blockMailSubmission: boolean;
   backend: BackendConfig;
   limits: LimitsConfig;
   /** Chain proxy URI (vless/trojan/ss/socks/http) that fixes the exit IP. */
@@ -357,6 +362,7 @@ export function defaultConfig(): EdgeConfig {
       '[2a09:11c0:f1:bbf0::]',
       '[2a02:898:146:64::]',
     ],
+    blockMailSubmission: false,
     backend: {
       // nativeRelay on by default: measured live (2026-10-01, same backend,
       // interleaved) 0.524 s vs 0.601 s per new connection against the JS pump,
