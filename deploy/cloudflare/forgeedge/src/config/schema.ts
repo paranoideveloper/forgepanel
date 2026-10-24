@@ -18,6 +18,14 @@ export const KV_KEYS = {
   cleanIPs: 'forgeedge:cleanips',
   external: 'forgeedge:external',
   updateCheck: 'forgeedge:update',
+  /** Local user accounts (accounts/users.ts). */
+  users: 'forgeedge:users',
+  /** A compact index of the feed's users, built on push or pull (accounts/directory.ts). */
+  feedidx: 'forgeedge:feedidx',
+  /** Folded usage, written only by the fold (accounts/fold.ts). */
+  usage: 'forgeedge:usage',
+  /** Per-isolate usage parts, `<prefix><YYYYMMDD>:<isolate>` (accounts/usage.ts). */
+  acctPrefix: 'forgeedge:acct:',
 } as const;
 
 export type ProxyIPMode = 'off' | 'proxyip' | 'nat64';
@@ -91,6 +99,18 @@ export interface LimitsConfig {
    * key exists with its final shape before anything starts reading it.
    */
   perUUIDConcurrent: number;
+}
+
+/** Per-user accounts (accounts/). */
+export interface AccountsConfig {
+  /**
+   * The shared credential (the Worker's own UUID and Trojan password) keeps
+   * working next to the per-user ones. Bot-made links are tokenless, so it is
+   * on by default; it is also treated as on while there are no users at all.
+   */
+  sharedAccess: boolean;
+  /** KV writes a day the usage parts may spend; the fold paces flushes to it. */
+  usageWriteBudget: number;
 }
 
 export interface WarpConfig {
@@ -224,6 +244,15 @@ export interface EdgeConfig {
   /** Check GitHub for a newer ForgeEdge release on the cron trigger. */
   autoUpdateCheck: boolean;
   updateRepo: string;
+
+  // --- accounts --------------------------------------------------------------
+  /**
+   * Server-managed: changes whenever the users or the feed index change, so
+   * every isolate knows to rebuild its user maps. '' = users never existed,
+   * and then nothing about accounts costs a KV operation.
+   */
+  usersRev: string;
+  accounts: AccountsConfig;
 }
 
 /** Secrets, kept in a separate KV key so a config export never leaks them. */
@@ -272,6 +301,13 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   perIPConcurrent: 64,
   perIPNewPerMinute: 120,
   perUUIDConcurrent: 32,
+};
+
+export const DEFAULT_ACCOUNTS: AccountsConfig = {
+  sharedAccess: true,
+  // Leaves most of the free plan's 1,000 writes a day to settings, the feed and
+  // the cron; one Worker per account is the common case.
+  usageWriteBudget: 300,
 };
 
 export const DEFAULT_WARP: WarpConfig = {
@@ -414,5 +450,8 @@ export function defaultConfig(): EdgeConfig {
     telegramUserID: '',
     autoUpdateCheck: true,
     updateRepo: 'forgepanel/forgepanel',
+
+    usersRev: '',
+    accounts: { ...DEFAULT_ACCOUNTS },
   };
 }

@@ -34,6 +34,16 @@ export interface FeedUser {
    */
   vless_uuid?: string;
   trojan_password?: string;
+  /** sha224(trojan_password) in hex, so the edge need not hash it (accounts/directory.ts). */
+  trojan_sha224?: string;
+  /**
+   * The edge bytes the VPS has merged into used_traffic, for the usage epoch it
+   * read them under. Only with it does the edge enforce data_limit itself.
+   */
+  edge_acked?: { epoch: string; bytes: number };
+  /** Optional per-user caps the edge enforces when present. */
+  max_devices?: number;
+  request_limit?: number;
   /** This user's VPS inbounds, already redacted of server-only secrets. */
   nodes: Node[];
 }
@@ -101,10 +111,26 @@ export function sanitizeFeed(raw: unknown): { feed: CanonicalFeed; warnings: str
       vless_uuid: typeof user.vless_uuid === 'string' ? user.vless_uuid : undefined,
       trojan_password: typeof user.trojan_password === 'string' ? user.trojan_password : undefined,
       nodes,
+      ...accountFields(user),
     });
   }
 
   return { feed, warnings };
+}
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+/** The optional account fields, copied only when well-formed, so a feed without them is stored as before. */
+function accountFields(u: Partial<FeedUser>): Partial<FeedUser> {
+  const out: Partial<FeedUser> = {};
+  if (typeof u.trojan_sha224 === 'string' && /^[0-9a-f]{56}$/.test(u.trojan_sha224)) out.trojan_sha224 = u.trojan_sha224;
+  const a = u.edge_acked;
+  if (a && typeof a === 'object' && typeof a.epoch === 'string' && isCount(a.bytes)) {
+    out.edge_acked = { epoch: a.epoch, bytes: a.bytes };
+  }
+  if (isCount(u.max_devices)) out.max_devices = u.max_devices;
+  if (isCount(u.request_limit)) out.request_limit = u.request_limit;
+  return out;
 }
 
 export function isNodeish(n: unknown): n is Node {

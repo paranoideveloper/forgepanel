@@ -124,6 +124,14 @@ export function validateConfig(cfg: EdgeConfig): string[] {
     if (typeof limits.enabled !== 'boolean') errors.push('limits.enabled must be a boolean');
   }
 
+  const accounts = cfg.accounts;
+  if (accounts) {
+    if (typeof accounts.sharedAccess !== 'boolean') errors.push('accounts.sharedAccess must be a boolean');
+    const b = accounts.usageWriteBudget;
+    if (!Number.isInteger(b) || b < 50 || b > 800) errors.push('accounts.usageWriteBudget must be between 50 and 800');
+  }
+  if (cfg.usersRev !== undefined && typeof cfg.usersRev !== 'string') errors.push('usersRev must be a string');
+
   return errors;
 }
 

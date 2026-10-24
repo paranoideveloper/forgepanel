@@ -203,6 +203,7 @@ export function migrateConfig(stored: Partial<EdgeConfig> | null): EdgeConfig {
     // (internal/api/edge_config.go) from a JSON textarea, so `{"enabled":false}`
     // would otherwise leave every bound `undefined` in the hot path.
     limits: { ...base.limits, ...(stored.limits ?? {}) },
+    accounts: { ...base.accounts, ...(stored.accounts ?? {}) },
     version: CONFIG_VERSION,
   };
   return merged;

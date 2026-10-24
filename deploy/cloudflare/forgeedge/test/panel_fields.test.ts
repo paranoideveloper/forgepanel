@@ -27,6 +27,7 @@ function leafPaths(obj: unknown, prefix = ''): string[] {
 const NOT_IN_THE_FORM: Record<string, string> = {
   version: 'the schema version; the store migrates it and an operator editing it corrupts the record',
   udpNoises: 'an array of objects, not a leaf — edited in the Expert tab until it earns a repeater control',
+  usersRev: 'server-managed: changed by every users or feed-index write so isolates rebuild their user maps',
 };
 
 describe('the panel form covers the configuration', () => {

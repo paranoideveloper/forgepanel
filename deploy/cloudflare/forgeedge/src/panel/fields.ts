@@ -136,8 +136,20 @@ export const GROUPS: readonly Group[] = [
         help: 'خاموش یعنی همه‌چیز پذیرفته و هیچ‌چیز شمرده نمی‌شود.' },
       { path: 'limits.perIPConcurrent', label: 'اتصال هم‌زمان به‌ازای هر IP', kind: 'number', min: 0, max: 4096 },
       { path: 'limits.perIPNewPerMinute', label: 'اتصال جدید هر IP در دقیقه', kind: 'number', min: 0, max: 10000 },
-      { path: 'limits.perUUIDConcurrent', label: 'اتصال هم‌زمان به‌ازای هر رمز', kind: 'number', min: 0, max: 4096,
-        help: 'تعریف شده ولی هنوز اعمال نمی‌شود.' },
+      { path: 'limits.perUUIDConcurrent', label: 'اتصال هم‌زمان به‌ازای هر کاربر', kind: 'number', min: 0, max: 4096,
+        help: 'پیش‌فرض برای کاربرهایی که سقف خودشان را ندارند. در هر نمونه‌ی Worker جدا شمرده می‌شود (تقریبی) و هرگز برای لینک مشترک.' },
+    ],
+  },
+  {
+    id: 'accounts',
+    title: 'کاربران و لینک مشترک',
+    blurb: 'خود کاربرها در صفحه‌ی «کاربران» ساخته می‌شوند؛ این‌جا فقط رفتار کلی است.',
+    fields: [
+      { path: 'accounts.sharedAccess', label: 'لینک مشترک کار کند', kind: 'bool', caution: true,
+        help: 'روشن: UUID و رمز خود Worker (لینک‌هایی که ربات می‌دهد) کنار کاربرها کار می‌کند، پس هرکس آن لینک را دارد وصل می‌شود ' +
+          'و غیرفعال کردن یک کاربر جلوی او را نمی‌گیرد. خاموش: فقط کاربرها. تا کاربری نباشد، لینک مشترک همیشه کار می‌کند.' },
+      { path: 'accounts.usageWriteBudget', label: 'سقف نوشتن مصرف در KV (در روز)', kind: 'number', min: 50, max: 800,
+        help: 'از ۱۰۰۰ نوشتن رایگان روزانه‌ی حساب Cloudflare. بیشتر یعنی مصرف دقیق‌تر و زودتر؛ اگر چند Worker در یک حساب داری، بین‌شان تقسیم کن.' },
     ],
   },
   {
