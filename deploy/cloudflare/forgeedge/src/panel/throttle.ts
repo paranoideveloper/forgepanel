@@ -8,10 +8,11 @@
  * writing each attempt would let a brute-force run spend the free plan's 1,000
  * writes a day in minutes.
  *
- * Two surfaces are counted apart: the admin password (`/login`) and the deploy
- * token (a bearer on `/api/…`, which is what the forgot-password form sends). An
- * operator who mistypes the password into a lockout can still recover with the
- * token straight away.
+ * Each surface is counted apart: the admin password (`/login`), the deploy
+ * token as a bearer on `/api/…` (what the forgot-password form sends), and the
+ * same token on the machine feed push (`/<securePath>/feed`). An operator who
+ * mistypes the password into a lockout can still recover with the token
+ * straight away, and a guessing run on one surface never blocks the others.
  *
  * Backoff: the first FREE_FAILURES misses cost nothing; each later one locks the
  * client out twice as long as the one before, from BASE_LOCK_MS up to
@@ -23,7 +24,7 @@
  * /64, so per-address keys would hand an attacker 2^64 fresh budgets.
  */
 
-export type Surface = 'password' | 'token';
+export type Surface = 'password' | 'token' | 'feed';
 
 export type Verdict = { ok: true } | { ok: false; retryAfter: number };
 

@@ -1,7 +1,7 @@
 // Header utilities: the install manifest and icon (served under the secure path
 // and nowhere else — at the root they would fingerprint the Worker), and the
 // update badge fed from the cached update check.
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { route } from '../src/router';
 import { panelHTML } from '../src/panel/ui';
 import { KV_KEYS, defaultConfig } from '../src/config/schema';
@@ -124,6 +124,14 @@ describe('install manifest and icon', () => {
 });
 
 describe('update badge', () => {
+  // /api/status counts the subscription's entries, which resolves the Worker's
+  // own host over DoH; answer that locally instead of over the network.
+  const realFetch = globalThis.fetch;
+  beforeEach(() => {
+    globalThis.fetch = (async () => Response.json({ Answer: [] })) as unknown as typeof fetch;
+  });
+  afterEach(() => { globalThis.fetch = realFetch; });
+
   const status = async (update?: unknown) => {
     const env = freshEnv(update === undefined ? {} : { [KV_KEYS.updateCheck]: update });
     const res = await route(new Request(`https://w.example/${PATH}/api/status`, {

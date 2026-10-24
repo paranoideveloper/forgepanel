@@ -14,6 +14,7 @@
 import { GROUPS } from './fields';
 import { panelScript } from './script';
 import { authScript } from './authui';
+import { statsScript } from './statsui';
 
 export function panelHTML(securePath: string, needsSetup: boolean): string {
   // The manifest and icons live under the secure path only (panel/manifest.ts);
@@ -150,6 +151,13 @@ code{background:var(--raised);padding:.1em .35em;border-radius:4px;font-size:.85
 .stat{background:var(--raised);border:1px solid var(--line);border-radius:var(--r-ui);padding:.55rem .7rem}
 .stat .k{font-size:.72rem;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
 .stat .v{font-size:1.02rem;font-weight:600;margin-top:.15rem}
+.stat .h{font-size:.7rem;color:var(--dim);margin-top:.2rem}
+.stat .v bdi{white-space:nowrap}
+.meter{height:4px;background:var(--line);border-radius:999px;margin-top:.35rem;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--acc)}
+.stat.ok .meter i{background:var(--ok)} .stat.warn .meter i{background:var(--warn)} .stat.bad .meter i{background:var(--bad)}
+#usageBanner{width:calc(100% - 2rem);max-width:1148px;margin:1rem auto 0;padding:.7rem 1rem;background:var(--card);
+  border:1px solid var(--bad);border-radius:var(--r-card);color:var(--bad);font-size:.85rem;font-weight:600}
 .stat.ok .v{color:var(--ok)} .stat.warn .v{color:var(--warn)} .stat.bad .v{color:var(--bad)}
 details summary::marker{color:var(--mut)}
 .hit{outline:2px solid var(--acc);outline-offset:3px;border-radius:var(--r-ui)}
@@ -198,6 +206,7 @@ body.simple .adv-only{display:none !important}
   ${needsSetup ? '' : recoveryHTML()}
 </section>
 
+<div id="usageBanner" role="alert" hidden></div>
 <div class="wrap" id="app" hidden>
   <nav class="side" id="nav"></nav>
   <main id="panes"></main>
@@ -213,6 +222,7 @@ const SECURE_PATH = ${jsonForScript(securePath)};
 const GROUPS = ${jsonForScript(GROUPS)};
 ${panelScript()}
 ${authScript()}
+${statsScript()}
 </script>
 </body></html>`;
 }

@@ -15,6 +15,7 @@ import {
   loadConfig, saveConfig, rotateSecurePath, migrateConfig, getJSON, putJSON,
 } from '../config/store';
 import { handleLogin, handleLogout, handlePasswordSet, identifyCaller } from './authapi';
+import { panelStats } from './stats';
 import { loadCleanIPs, refreshCleanIPs, isValidCleanEntry } from '../cleanip/list';
 import { refreshExternalSubs, loadExternalNodes } from '../edge/external';
 import { probeCleanIP } from '../cleanip/probe';
@@ -77,6 +78,7 @@ export async function handlePanelAPI(
       const update = await getJSON<UpdateInfo>(env, KV_KEYS.updateCheck);
       const creds = credentials(env);
       const base = `${ctx.origin}/${secrets.securePath}`;
+      const stats = await panelStats(ctx, feed, creds);
       return respond(true, HttpStatus.OK, undefined, {
         version: VERSION,
         // The last update check (cron or the Tools button), judged against the
@@ -101,6 +103,9 @@ export async function handlePanelAPI(
         feedGeneratedAt: feed.generated_at,
         cleanIPs: { count: clean.entries.length, updatedAt: clean.updatedAt },
         externalSubs: { count: external.length, sources: ctx.cfg.externalSubs.length },
+        // Cloudflare usage (only with a bound token), sockets in this isolate,
+        // feed traffic, and the subscription's entry count — see stats.ts.
+        ...stats,
         deployment: creds
           ? await deployStatus(creds, env.CF_PAGES === '1' ? 'pages' : 'workers', ctx.host.split('.')[0])
           : null,

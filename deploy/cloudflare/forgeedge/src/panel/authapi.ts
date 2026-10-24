@@ -29,7 +29,7 @@ export interface Caller {
   session: boolean;
 }
 
-function tooManyAttempts(retryAfter: number): Response {
+export function tooManyAttempts(retryAfter: number): Response {
   return respond(false, HttpStatus.TOO_MANY, `Too many attempts. Try again in ${retryAfter} s.`,
     { retryAfter }, { 'Retry-After': String(retryAfter) });
 }

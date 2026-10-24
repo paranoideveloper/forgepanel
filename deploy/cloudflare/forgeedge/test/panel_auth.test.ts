@@ -314,3 +314,25 @@ describe('changing the password from a session', () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe('feed push throttle', () => {
+  const push = (bearer: string, ip: string) => new Request(`https://w.example/${PATH}/feed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}`, 'CF-Connecting-IP': ip },
+    body: JSON.stringify({ version: 1, generated_at: 'x', users: [{ id: 'u1', sub_token: 'tok-1', nodes: [] }] }),
+  });
+
+  test('wrong push tokens lock the IP out, before the token is checked', async () => {
+    const { env, kv } = freshEnv();
+    for (let i = 0; i < 5; i++) expect((await route(push('guess-' + i, '192.0.2.70'), env)).status).toBe(401);
+    const locked = await route(push(TOKEN, '192.0.2.70'), env);
+    expect(locked.status).toBe(429);
+    expect(locked.headers.get('Retry-After')).toBe('1');
+    expect(kv.store.has(KV_KEYS.feed)).toBe(false);
+    // Its own surface: the panel login from that IP is untouched, and the real
+    // panel host pushing from elsewhere is accepted.
+    expect((await route(login('owner-password-123', TOKEN, '192.0.2.70'), env)).status).toBe(200);
+    expect((await route(push(TOKEN, '192.0.2.71'), env)).status).toBe(200);
+    expect(kv.store.has(KV_KEYS.feed)).toBe(true);
+  });
+});

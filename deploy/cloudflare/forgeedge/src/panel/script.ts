@@ -111,6 +111,9 @@ function overviewPane() {
       '<a id="shareServerless" target="_blank">سرورلس</a> · ' +
       '<a id="shareSmart" target="_blank">اسمارت‌فرگمنت</a></p>' +
     '<div class="stats" id="stats"></div>' +
+    '<p class="blurb adv-only" id="usageHint" style="margin-top:.6rem" hidden>مصرف روزانه‌ی Cloudflare این‌جا دیده نمی‌شود، ' +
+      'چون توکنی به Worker وصل نیست. برای دیدنش CF_API_TOKEN (با دسترسی Account Analytics: Read) و CF_ACCOUNT_ID را ' +
+      'به Worker بده. ربات همین عدد را در «وضعیت» نشان می‌دهد.</p>' +
     '<div class="actions"><button class="btn ghost" id="refreshStatus">تازه‌سازی وضعیت</button>' +
       '<button class="btn ghost" id="doRefreshClean">تازه‌سازی آی‌پی تمیز</button>' +
       (SIMPLE ? '' :
@@ -303,18 +306,19 @@ function renderStats() {
   const on = (b) => (b ? 'روشن' : 'خاموش');
   const protos = Array.isArray(DRAFT.protocols) ? DRAFT.protocols.join(' + ') : '—';
   const ports = Array.isArray(DRAFT.ports) ? DRAFT.ports.length : 0;
-  const clean = Array.isArray(DRAFT.cleanIPs) ? DRAFT.cleanIPs.length : 0;
   const ext = STATUS.externalSubs || {};
+  renderUsage(STATUS);
   box.innerHTML = [
     tile('پروتکل‌ها', protos || '—', protos ? 'ok' : 'bad'),
     tile('پورت‌های فعال', String(ports), ports ? 'ok' : 'bad'),
-    tile('آی‌پی تمیز', String(clean), clean ? 'ok' : ''),
+    cleanIPTile(DRAFT, STATUS),
     tile('خروجی', DRAFT.proxyIPMode === 'off' ? 'مستقیم' : String(DRAFT.proxyIPMode || '—'),
       DRAFT.proxyIPMode === 'off' ? 'warn' : 'ok'),
     tile('حالت بک‌اند', on(DRAFT.backend && DRAFT.backend.enabled)),
     tile('فرگمنت', on(DRAFT.fragment && DRAFT.fragment.enabled)),
     tile('کانفیگ خارجی', ext.count == null ? '—' : ext.count + ' از ' + ext.sources),
     tile('محدودیت‌ها', on(DRAFT.limits && DRAFT.limits.enabled)),
+    ...statusTiles(STATUS),
   ].join('');
 }
 // Push STATUS into whatever overview controls exist right now (re-render safe).
@@ -350,6 +354,7 @@ async function saveConfig(obj) {
   DRAFT = JSON.parse(JSON.stringify(obj));
   fillForm();
   refreshSaveBar();
+  refreshStats();
 }
 
 // Global controls live outside the panes, so they are wired once.

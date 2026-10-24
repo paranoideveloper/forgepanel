@@ -30,6 +30,8 @@ import { handleSubscription } from './sub';
 import { handlePanelAPI, handleFeedPush } from './panel/handler';
 import { panelHTML } from './panel/ui';
 import { appAsset } from './panel/manifest';
+import { attemptAllowed, attemptFailed, attemptSucceeded } from './panel/throttle';
+import { tooManyAttempts } from './panel/authapi';
 import { landingHTML } from './panel/landing';
 import { handleTelegram } from './telegram/bot';
 import { getJSON } from './config/store';
@@ -208,10 +210,17 @@ export async function route(request: Request, env: Env): Promise<Response> {
     case 'feed': {
       // Machine-to-machine push from the ForgePanel VPS. Authorised by the push
       // token, NOT by a browser session — there is no browser on that side.
+      // Guesses are throttled like the panel's (panel/throttle.ts): the token is
+      // random unless an operator chose FEED_PUSH_TOKEN themselves.
+      const ip = request.headers.get('CF-Connecting-IP') ?? '';
+      const gate = attemptAllowed('feed', ip);
+      if (!gate.ok) return tooManyAttempts(gate.retryAfter);
       const bearer = (request.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
       if (!timingSafeEqual(bearer, secrets.feedPushToken)) {
+        attemptFailed('feed', ip);
         return respond(false, HttpStatus.UNAUTHORIZED, 'Invalid feed push token.');
       }
+      attemptSucceeded('feed', ip);
       return handleFeedPush(request, env);
     }
 
