@@ -32,6 +32,8 @@ export interface OutboundOptions {
   blockMailSubmission?: boolean;
   /** The operator's upstream proxy: every first dial goes through it (exit.ts). */
   exit?: ProxyLink | null;
+  /** With an exit: never fall back to the relay race when it fails (outbound.ts). */
+  exitStrict?: boolean;
   /**
    * The outbound health map (probe_outbound.ts), fetched only when it is needed.
    * Relays and prefixes known dead are left out of the race; see byHealth.

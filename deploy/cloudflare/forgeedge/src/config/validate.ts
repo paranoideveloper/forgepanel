@@ -75,6 +75,7 @@ export function validateConfig(cfg: EdgeConfig): string[] {
   }
   errors.push(...exitErrors(cfg));
   if (typeof cfg.outboundHealthCron !== 'boolean') errors.push('outboundHealthCron must be a boolean');
+  if (typeof cfg.exitStrict !== 'boolean') errors.push('exitStrict must be a boolean');
 
   if (cfg.backend?.enabled) {
     const pool = (cfg.backend.urls ?? []).length ? cfg.backend.urls : (cfg.backend.url ? [cfg.backend.url] : []);

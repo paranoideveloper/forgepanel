@@ -135,6 +135,11 @@ describe('exit validation', () => {
     });
   }
 
+  test('exitStrict must be a boolean, and is off by default', () => {
+    expect(defaultConfig().exitStrict).toBe(false);
+    expect(validateConfig(cfg('off', '', { exitStrict: 'yes' })).join('\n')).toContain('exitStrict must be a boolean');
+  });
+
   test('a chain proxy that still carries the mask is refused too', () => {
     expect(validateConfig(cfg('off', '', { chainProxy: `socks5://${MASK}@chain.example.com:1080` })).join('\n'))
       .toContain('chainProxy: its credentials were hidden');

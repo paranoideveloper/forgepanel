@@ -188,7 +188,7 @@ export interface EdgeConfig {
    * Dial every stream through the operator's own SOCKS5 or HTTP CONNECT proxy
    * (`exit`), so destinations see that host's IP rather than Cloudflare's.
    * 'off' dials direct. If the exit cannot be reached, the proxyIP/NAT64 retry
-   * above still runs. See protocols/exit.ts.
+   * above still runs, unless `exitStrict`. See protocols/exit.ts.
    */
   exitMode: ExitMode;
   /**
@@ -197,6 +197,12 @@ export interface EdgeConfig {
    * are masked when the config is read back (panel/handler.ts).
    */
   exit: string;
+  /**
+   * The exit or nothing: when it fails (or is marked dead), the connection is
+   * closed instead of leaving through the proxyIP/NAT64 race, so destinations
+   * only ever see the exit's IP. Off keeps users connected another way.
+   */
+  exitStrict: boolean;
   /**
    * Probe every relay, NAT64 prefix and the exit on the cron and keep the
    * result (one KV write a run), so the retry race skips the dead ones.
@@ -414,6 +420,7 @@ export function defaultConfig(): EdgeConfig {
     chainProxy: '',
     exitMode: 'off',
     exit: '',
+    exitStrict: false,
     outboundHealthCron: true,
 
     fragment: { ...DEFAULT_FRAGMENT },

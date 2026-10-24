@@ -85,6 +85,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
     workerHosts: cfg.customDomain ? [url.hostname, cfg.customDomain] : [url.hostname],
     blockMailSubmission: cfg.blockMailSubmission,
     exit: exitLink(cfg.exitMode, cfg.exit),
+    exitStrict: cfg.exitStrict === true,
     // Read only when a retry or an exit dial needs it, and cached per isolate (probe_outbound.ts).
     health: () => loadHealth(env),
   };

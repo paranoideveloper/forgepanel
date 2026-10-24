@@ -255,3 +255,90 @@ describe('the outbound path with an exit', () => {
     expect(ws.closes[0][0]).toBe(1008);
   });
 });
+
+describe('exitStrict: the exit or nothing', () => {
+  const RELAY = 'relay.example.com:8443';
+  const opts = (extra: Partial<OutboundOptions> = {}): OutboundOptions => ({
+    proxyIPMode: 'proxyip', proxyIPs: [RELAY], nat64Prefixes: [], dohUpstream: '', exit: socksExit(), ...extra,
+  });
+  const deadExit = async () => ({ updatedAt: '', entries: { [`exit:${EXIT}`]: { ok: false, latencyMs: null, at: Date.now(), detail: '' } } });
+
+  async function dial(o: OutboundOptions) {
+    const ws = new FakeWS();
+    await handleTCPOutbound({ value: null }, 'example.com', 443, enc('HELLO'), ws as unknown as WebSocket, null, o, () => {});
+    return ws;
+  }
+
+  /** An exit that says yes, takes the first payload, then closes without a byte back. */
+  const silentExit = () => ({
+    serve: () => {
+      let ctl!: ReadableStreamDefaultController<Uint8Array>;
+      return {
+        opened: Promise.resolve({}),
+        closed: new Promise<void>(() => {}),
+        readable: new ReadableStream<Uint8Array>({ start(c) { ctl = c; } }),
+        writable: new WritableStream<Uint8Array>({
+          write(chunk) {
+            const w = new Uint8Array(chunk);
+            if (w[0] === 5 && w.length === 3) ctl.enqueue(new Uint8Array([5, 0]));
+            else if (w[0] === 5 && w.length > 4) ctl.enqueue(new Uint8Array([5, 0, 0, 1, 192, 0, 2, 9, 0x04, 0x38]));
+            else queueMicrotask(() => ctl.close()); // the first payload: the far side hangs up
+          },
+        }),
+        close() { try { ctl.close(); } catch { /* closed */ } return Promise.resolve(); },
+      };
+    },
+  });
+
+  for (const [why, exit] of [
+    ['cannot be reached', () => ({ connect: 'throw' })],
+    ['refuses the connection', () => socksServer({ rep: 5 }).behaviour],
+    ['takes the stream and closes having said nothing', silentExit],
+  ] as const) {
+    test(`on: an exit that ${why} closes the client 1011, and the relay is never dialled`, async () => {
+      script({ [EXIT]: exit() as never, [RELAY]: { reply: [enc('relay'), 'close'] } });
+      const ws = await dial(opts({ exitStrict: true }));
+      await until(() => ws.closes.length > 0);
+      expect(net.dials).toEqual([EXIT]);
+      expect(ws.closes).toEqual([[1011, 'destination unreachable']]);
+      expect(ws.sent).toEqual([]);
+    });
+  }
+
+  test('off: an exit that closes having said nothing falls back to the relay race too', async () => {
+    script({ [EXIT]: silentExit(), [RELAY]: { reply: [enc('relay'), 'close'] } });
+    const ws = await dial(opts());
+    await until(() => ws.sent.length > 0);
+    expect(net.dials).toEqual([EXIT, RELAY]);
+  });
+
+  test('off (the default): the same failure falls back to the relay race', async () => {
+    script({ [EXIT]: { connect: 'throw' }, [RELAY]: { reply: [enc('relay'), 'close'] } });
+    const ws = await dial(opts());
+    await until(() => ws.sent.length > 0);
+    expect(net.dials).toEqual([EXIT, RELAY]);
+  });
+
+  test('on, with the exit marked dead: it is still dialled (no other way out), and a revived one carries the stream', async () => {
+    script({ [EXIT]: socksServer({ after: 'via exit' }).behaviour, [RELAY]: { reply: [enc('relay'), 'close'] } });
+    const ws = await dial(opts({ exitStrict: true, health: deadExit }));
+    await until(() => ws.sent.length > 0);
+    expect(net.dials).toEqual([EXIT]);
+    expect(dec(ws.sent[0])).toBe('via exit');
+  });
+
+  test('on, with the exit marked dead and really down: 1011, the relay never dialled', async () => {
+    script({ [EXIT]: { connect: 'throw' }, [RELAY]: { reply: [enc('relay'), 'close'] } });
+    const ws = await dial(opts({ exitStrict: true, health: deadExit }));
+    await until(() => ws.closes.length > 0);
+    expect(net.dials).toEqual([EXIT]);
+    expect(ws.closes).toEqual([[1011, 'destination unreachable']]);
+  });
+
+  test('off, with the exit marked dead: skipped, straight to the relay race', async () => {
+    script({ [EXIT]: socksServer().behaviour, [RELAY]: { reply: [enc('relay'), 'close'] } });
+    const ws = await dial(opts({ health: deadExit }));
+    await until(() => ws.sent.length > 0);
+    expect(net.dials).toEqual([RELAY]);
+  });
+});

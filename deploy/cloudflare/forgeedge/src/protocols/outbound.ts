@@ -97,7 +97,7 @@ export async function handleTCPOutbound(
       // A dead exit costs every stream a failed dial, up to its handshake
       // deadline. Skip it, but only when the relay race can carry the stream:
       // with no relay, stale health would turn a working exit into a refusal.
-      if (hasRelay(opts) && opts.health) {
+      if (hasRelay(opts) && opts.health && !opts.exitStrict) {
         const health = await opts.health().catch(() => null);
         if (isDead(health, healthKey.exit(opts.exit), Date.now())) throw new Error('exit is marked dead by the health check');
       }
@@ -199,6 +199,18 @@ export async function handleTCPOutbound(
     void pumpReaderToWebSocket(winner.reader, winner.sock, ws, log).finally(() => safeCloseWebSocket(ws));
   };
 
+  // exitStrict: the exit or nothing. Every failure that would fall back to the
+  // relay race (a failed dial, a refused handshake, an exit that closed having
+  // said nothing) closes the client the way a deploy with no relay does, so
+  // the destination never sees any IP but the exit's.
+  const fallback = opts.exit && opts.exitStrict
+    ? async (): Promise<void> => {
+      if (ws.readyState !== WS_OPEN) { safeCloseWebSocket(ws); return; }
+      log('the exit failed and exitStrict is on; closing');
+      closeClient(ws, 1011, 'destination unreachable');
+    }
+    : retry;
+
   // A destination that cannot work direct skips the doomed dial. Awaited, like
   // the dial below: this runs inside the client's first write, so later chunks
   // wait and then flow to the winner.
@@ -220,13 +232,13 @@ export async function handleTCPOutbound(
     // sees "unexpected eof". Run it in the background; the open WebSocket keeps
     // the isolate alive. remote.value is already set, so later chunks flow
     // straight to the socket.
-    void pumpToWebSocket(sock, ws, responseHeader, retry, log)
+    void pumpToWebSocket(sock, ws, responseHeader, fallback, log)
       .catch((e) => log('relay error', String(e)));
   } catch (e) {
     // The same signal as a socket that answered nothing, caught earlier: the
     // client WebSocket is still open and no later chunk has gone anywhere.
     log('connection failed', String(e));
-    await retry();
+    await fallback();
   }
 }
 
