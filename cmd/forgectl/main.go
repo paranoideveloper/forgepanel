@@ -44,6 +44,8 @@ func main() {
 		err = cmdProvision(os.Args[2:])
 	case "edge":
 		err = cmdEdge(os.Args[2:])
+	case "cleanip":
+		err = cmdCleanIP(os.Args[2:])
 	case "keygen":
 		err = cmdKeygen(os.Args[2:])
 	case "convert":
@@ -124,6 +126,7 @@ Usage:
   forgectl convert <link> <uri|xray|singbox|clash>
   forgectl render <link> <xray|singbox>
   forgectl edge <deploy|update|delete|status|push|rotate-path|token-url> [flags]
+  forgectl cleanip scan --sni <worker-host> [--port 443] [--put --panel <url> ...]
   forgectl healthcheck [port|url]   probe the running panel (container HEALTHCHECK)
   forgectl version
 

@@ -112,7 +112,10 @@ Send `/help` in chat for the live list. Summary:
 
 **Clean IPs / CDN fronting**
 - `/addip [name] <ip…>` · `/rmip [name] <ip>` · `/ips [name]`
-- `/probeip [name] <ip>` · `/refreships [name]`
+- `/probeip [name] <ip>` · `/refreships [name]` (both probe from Cloudflare's
+  side). To find addresses that work from *your* connection, run
+  `forgeedge-scan --sni <worker host>` (or `forgectl cleanip scan`) on your own
+  device and send its output to the 🧹 clean-IP button.
 - `/sni [name] <sni>` · `/cdnhost [name] <host>` · `/cdnaddr [name] <addr…>`
 
 **Transport / obfuscation**
