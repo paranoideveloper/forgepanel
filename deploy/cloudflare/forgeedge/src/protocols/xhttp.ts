@@ -45,6 +45,23 @@ function asBytes(data: unknown): Uint8Array | null {
 type Listener = (ev: { data?: unknown; code?: number; reason?: string }) => void;
 
 /**
+ * Download bytes held for a client that reads slower than its remote sends.
+ * Past DOWNLOAD_HIGH the downstream pump is told to wait (`drained`), so it
+ * stops reading the remote socket and TCP slows the origin down; it resumes
+ * once the client has taken the queue under DOWNLOAD_LOW.
+ */
+export const DOWNLOAD_HIGH = 1024 * 1024;
+export const DOWNLOAD_LOW = 256 * 1024;
+
+/**
+ * Sends are merged into one chunk of up to this much before they reach the
+ * response stream, flushed when full or on the next timer turn: a socket read
+ * is ~4 KiB, and every chunk handed to the response costs a full trip through
+ * the stream. Safe here and not on a WebSocket because `drained` bounds it.
+ */
+export const DOWNLOAD_BATCH = 64 * 1024;
+
+/**
  * A request/response pair presented as an accepted server-side WebSocket.
  *
  * - each upload chunk is delivered as a `message` event (an ArrayBuffer);
@@ -55,6 +72,9 @@ type Listener = (ev: { data?: unknown; code?: number; reason?: string }) => void
  * The upload ending cleanly is NOT a close: the download may still be
  * flushing, and closing then would truncate it — the same rule the WS handlers
  * follow. The session ends when the remote side finishes or the client leaves.
+ *
+ * Unlike a WebSocket, a response body can push back, so the adapter also
+ * reports what it holds (`bufferedAmount`) and lets the pump wait (`drained`).
  */
 export class XhttpSocket {
   readyState = WS_OPEN;
@@ -64,13 +84,60 @@ export class XhttpSocket {
   private ctl: ReadableStreamDefaultController<Uint8Array> | null = null;
   private readonly listeners = new Map<string, Listener[]>();
   private reader: { read(): Promise<{ value?: Uint8Array; done: boolean }>; cancel(): Promise<void> } | null = null;
+  private wait: Promise<void> | null = null;
+  private wake: (() => void) | null = null;
+  private unpark: (() => void) | null = null;
+  private batch: Uint8Array | null = null;
+  private batched = 0;
+  private flushing = false;
 
   constructor(private readonly body: ReadableStream<Uint8Array>) {
     this.readable = new ReadableStream<Uint8Array>({
       start: (c) => { this.ctl = c; },
+      // Called once the queue is under DOWNLOAD_LOW. While the pump is not
+      // held there is nothing to tell it, so the call parks: the stream makes
+      // no further pull() calls while one is pending, which would otherwise
+      // cost one per chunk. Holding the pump (drained) releases it.
+      pull: () => {
+        if (this.wake) { this.resume(); return; }
+        return new Promise<void>((r) => { this.unpark = r; });
+      },
       // The client hung up (or Cloudflare dropped the request).
       cancel: () => { this.shutdown(true); },
-    });
+    }, { highWaterMark: DOWNLOAD_LOW, size: (chunk) => chunk?.byteLength ?? 0 });
+  }
+
+  /** Download bytes sent and not yet taken by the client. */
+  get bufferedAmount(): number {
+    const room = this.ctl?.desiredSize;
+    return this.batched + (room == null ? 0 : Math.max(0, DOWNLOAD_LOW - room));
+  }
+
+  /**
+   * Null while the client keeps up. Past DOWNLOAD_HIGH, a promise that settles
+   * once it has caught up or the session has ended; the pump awaits it.
+   */
+  drained(): Promise<void> | null {
+    if (this.readyState !== WS_OPEN || this.bufferedAmount <= DOWNLOAD_HIGH) return null;
+    if (!this.wait) {
+      this.wait = new Promise<void>((r) => { this.wake = r; });
+      this.release();
+    }
+    return this.wait;
+  }
+
+  private resume(): void {
+    const wake = this.wake;
+    this.wait = null;
+    this.wake = null;
+    wake?.();
+  }
+
+  /** Settle a parked pull(), so the stream calls it again once the queue is under DOWNLOAD_LOW. */
+  private release(): void {
+    const unpark = this.unpark;
+    this.unpark = null;
+    unpark?.();
   }
 
   accept(): void { /* already open */ }
@@ -96,16 +163,49 @@ export class XhttpSocket {
     if (this.readyState !== WS_OPEN || !this.ctl) return;
     const bytes = asBytes(data);
     if (!bytes || bytes.byteLength === 0) return;
+    if (this.batched + bytes.byteLength > DOWNLOAD_BATCH) this.flush();
+    if (bytes.byteLength >= DOWNLOAD_BATCH) {
+      this.enqueue(bytes.slice()); // copy: callers reuse their read buffers
+      return;
+    }
+    // Copied into the batch, which is never handed out until it is full or flushed.
+    this.batch ??= new Uint8Array(DOWNLOAD_BATCH);
+    this.batch.set(bytes, this.batched);
+    this.batched += bytes.byteLength;
+    if (this.batched === DOWNLOAD_BATCH) this.flush();
+    else if (!this.flushing) {
+      this.flushing = true;
+      setTimeout(() => { this.flushing = false; this.flush(); }, 0);
+    }
+  }
+
+  private flush(): void {
+    if (!this.batched || !this.batch) return;
+    // A mostly full batch is handed over as is. A sparse one is copied out and
+    // its buffer kept, so the queue never holds 64 KiB for a few bytes and the
+    // memory behind bufferedAmount stays within twice what it reports.
+    let out: Uint8Array;
+    if (this.batched >= DOWNLOAD_BATCH / 2) {
+      out = this.batch.subarray(0, this.batched);
+      this.batch = null;
+    } else {
+      out = this.batch.slice(0, this.batched);
+    }
+    this.batched = 0;
+    this.enqueue(out);
+  }
+
+  private enqueue(bytes: Uint8Array): void {
+    if (this.readyState !== WS_OPEN || !this.ctl) return;
     try {
-      // Copy: callers reuse their read buffers.
-      this.ctl.enqueue(bytes.slice());
+      this.ctl.enqueue(bytes);
     } catch {
       this.shutdown(true);
     }
   }
 
-  close(_code?: number, _reason?: string): void {
-    this.shutdown(false);
+  close(code?: number, _reason?: string): void {
+    this.shutdown(false, code);
   }
 
   /** Start reading the upload. Call after the session has installed its listeners. */
@@ -132,12 +232,17 @@ export class XhttpSocket {
     }
   }
 
-  private shutdown(fromClient: boolean): void {
+  private shutdown(fromClient: boolean, code?: number): void {
     if (this.readyState === WS_CLOSED) return;
+    if (!fromClient) this.flush(); // the session's last bytes go out before the end
     this.readyState = WS_CLOSED;
+    this.batch = null;
+    this.batched = 0;
     try { this.ctl?.close(); } catch { /* already closed or cancelled */ }
     try { void this.reader?.cancel(); } catch { /* already released */ }
-    this.emit('close', { code: fromClient ? 1001 : 1000, reason: '' });
+    this.resume(); // a pump waiting on drained() sees the close and stops
+    this.release();
+    this.emit('close', { code: code ?? (fromClient ? 1001 : 1000), reason: '' });
   }
 }
 

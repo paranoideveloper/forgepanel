@@ -99,6 +99,15 @@ export interface LimitsConfig {
    * key exists with its final shape before anything starts reading it.
    */
   perUUIDConcurrent: number;
+  /**
+   * Client-to-remote bytes one connection may hold queued while its remote is
+   * slower than the client. Past this, or past `ingressMaxFrames`, it is closed
+   * (1009). Enforced whether or not `enabled` is on: it bounds memory, not
+   * admission. See `protocols/ws.ts`.
+   */
+  ingressMaxBytes: number;
+  /** The same bound counted in frames, for a flood of tiny ones. */
+  ingressMaxFrames: number;
 }
 
 /** Per-user accounts (accounts/). */
@@ -190,6 +199,11 @@ export interface EdgeConfig {
   proxyIPMode: ProxyIPMode;
   proxyIPs: string[];
   nat64Prefixes: string[];
+  /**
+   * Also refuse outbound 465/587 (mail submission). Port 25 is refused always;
+   * see protocols/dialguard.ts.
+   */
+  blockMailSubmission: boolean;
   backend: BackendConfig;
   limits: LimitsConfig;
   /** Chain proxy URI (vless/trojan/ss/socks/http) that fixes the exit IP. */
@@ -301,6 +315,10 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   perIPConcurrent: 64,
   perIPNewPerMinute: 120,
   perUUIDConcurrent: 32,
+  // A quarter of the isolate's 128 MB: room for a burst, and still several
+  // stalled uploads short of taking every session in the isolate down with it.
+  ingressMaxBytes: 32 * 1024 * 1024,
+  ingressMaxFrames: 4096,
 };
 
 export const DEFAULT_ACCOUNTS: AccountsConfig = {
@@ -309,6 +327,12 @@ export const DEFAULT_ACCOUNTS: AccountsConfig = {
   // the cron; one Worker per account is the common case.
   usageWriteBudget: 300,
 };
+
+/** Accepted ranges for the ingress cap; the isolate's memory is the ceiling. */
+export const INGRESS_BOUNDS = {
+  bytes: [1024 * 1024, 128 * 1024 * 1024],
+  frames: [64, 65536],
+} as const;
 
 export const DEFAULT_WARP: WarpConfig = {
   endpoints: ['engage.cloudflareclient.com:2408'],
@@ -411,6 +435,7 @@ export function defaultConfig(): EdgeConfig {
       '[2a09:11c0:f1:bbf0::]',
       '[2a02:898:146:64::]',
     ],
+    blockMailSubmission: false,
     backend: {
       // nativeRelay on by default: measured live (2026-10-01, same backend,
       // interleaved) 0.524 s vs 0.601 s per new connection against the JS pump,

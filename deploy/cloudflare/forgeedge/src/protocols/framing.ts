@@ -16,6 +16,8 @@ import { sha224Hex } from '../common/sha';
 export interface ParsedHeader {
   ok: false;
   message: string;
+  /** The buffer ended before the header did: more bytes could still make it whole. */
+  incomplete?: true;
 }
 
 export interface VlessHeader {
@@ -79,7 +81,8 @@ function readAddress(
   if (kind === 'domain') {
     if (idx + 1 > bytes.length) return null;
     const len = bytes[idx];
-    if (len === 0 || idx + 1 + len > bytes.length) return null;
+    if (len === 0) return { addr: '', next: idx + 1 }; // the caller rejects it as empty
+    if (idx + 1 + len > bytes.length) return null;
     return { addr: TD.decode(bytes.subarray(idx + 1, idx + 1 + len)), next: idx + 1 + len };
   }
   if (idx + 16 > bytes.length) return null;
@@ -94,7 +97,7 @@ function readAddress(
  *   | 1 byte command | 2 bytes port (BE) | 1 byte atype | address | payload
  */
 export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: string): VlessHeader | ParsedHeader {
-  if (buf.byteLength < 24) return { ok: false, message: 'invalid data' };
+  if (buf.byteLength < 24) return { ok: false, message: 'invalid data', incomplete: true };
   const bytes = new Uint8Array(buf);
   const view = new DataView(buf);
 
@@ -104,7 +107,8 @@ export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: string): VlessH
 
   const optLength = bytes[17];
   const cmdIndex = 18 + optLength;
-  if (cmdIndex + 3 > bytes.length) return { ok: false, message: 'truncated header' };
+  // Command, port and address type, all before the address itself.
+  if (cmdIndex + 4 > bytes.length) return { ok: false, message: 'truncated header', incomplete: true };
 
   const command = bytes[cmdIndex];
   let isUDP = false;
@@ -122,7 +126,7 @@ export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: string): VlessH
   if (!kind) return { ok: false, message: `invalid addressType is ${addressType}` };
 
   const read = readAddress(view, bytes, atypeIndex + 1, kind);
-  if (!read) return { ok: false, message: `truncated address, addressType is ${addressType}` };
+  if (!read) return { ok: false, message: `truncated address, addressType is ${addressType}`, incomplete: true };
   if (!read.addr) return { ok: false, message: `addressValue is empty, addressType is ${addressType}` };
 
   return {
@@ -139,7 +143,7 @@ export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: string): VlessH
  * Note the trailing CRLF after the port — the payload starts at port+2+2.
  */
 export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHeader | ParsedHeader {
-  if (buf.byteLength < 60) return { ok: false, message: 'invalid data' };
+  if (buf.byteLength < 60) return { ok: false, message: 'invalid data', incomplete: true };
   const bytes = new Uint8Array(buf);
   const view = new DataView(buf);
 
@@ -156,7 +160,7 @@ export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHea
   if (diff !== 0) return { ok: false, message: 'invalid password' };
 
   const cmdIndex = 58;
-  if (cmdIndex + 2 > bytes.length) return { ok: false, message: 'invalid SOCKS5 request data' };
+  if (cmdIndex + 2 > bytes.length) return { ok: false, message: 'invalid SOCKS5 request data', incomplete: true };
   const command = bytes[cmdIndex];
   if (command !== 1) {
     return { ok: false, message: 'unsupported command, only TCP (CONNECT) is allowed' };
@@ -167,10 +171,11 @@ export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHea
   if (!kind) return { ok: false, message: `invalid addressType is ${atype}` };
 
   const read = readAddress(view, bytes, cmdIndex + 2, kind);
-  if (!read) return { ok: false, message: `truncated address, addressType is ${atype}` };
+  if (!read) return { ok: false, message: `truncated address, addressType is ${atype}`, incomplete: true };
   if (!read.addr) return { ok: false, message: `address is empty, addressType is ${atype}` };
 
-  if (read.next + 2 > bytes.length) return { ok: false, message: 'truncated port' };
+  // The port and the CRLF after it, which the payload offset below steps over.
+  if (read.next + 4 > bytes.length) return { ok: false, message: 'truncated port', incomplete: true };
   const portRemote = view.getUint16(read.next);
 
   // Skip the port (2 bytes) and the trailing CRLF (2 bytes).
@@ -178,6 +183,54 @@ export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHea
     ok: true, command, addressType: atype,
     addressRemote: read.addr, portRemote, rawDataIndex: read.next + 4,
   };
+}
+
+/**
+ * Room for the largest header either protocol can send, with margin: VLESS is
+ * at most 533 bytes (255 of addons and a 255-byte domain), Trojan 320.
+ */
+export const MAX_HEADER_BYTES = 2048;
+
+/**
+ * A request header that may arrive split over several reads, as it can over
+ * XHTTP, whose upload is a byte stream with no message boundaries. Each chunk
+ * is joined to what came before and parsed again. While the parse reports the
+ * header incomplete and less than `max` has come, feed() returns null: wait
+ * for more. Otherwise it returns the parse, with the joined buffer its offsets
+ * refer to, so the payload after the header is passed on whole and in order.
+ *
+ * A WebSocket message is a whole frame, so the WS path does not use this and
+ * still parses the first message alone.
+ */
+export class HeaderReader<H extends { ok: true }> {
+  private held: Uint8Array | null = null;
+
+  constructor(
+    private readonly parse: (buf: ArrayBuffer) => H | ParsedHeader,
+    private readonly max = MAX_HEADER_BYTES,
+  ) {}
+
+  feed(chunk: ArrayBuffer): { buf: ArrayBuffer; parsed: H | ParsedHeader } | null {
+    const buf = this.held ? join(this.held, new Uint8Array(chunk)) : chunk;
+    const parsed = this.parse(buf);
+    if (!parsed.ok && parsed.incomplete) {
+      if (buf.byteLength < this.max) {
+        this.held = new Uint8Array(buf).slice(); // a copy: the caller's buffer is its own
+        return null;
+      }
+      this.held = null;
+      return { buf, parsed: { ok: false, message: `no complete header in ${buf.byteLength} bytes` } };
+    }
+    this.held = null;
+    return { buf, parsed };
+  }
+}
+
+function join(a: Uint8Array, b: Uint8Array): ArrayBuffer {
+  const out = new Uint8Array(a.byteLength + b.byteLength);
+  out.set(a, 0);
+  out.set(b, a.byteLength);
+  return out.buffer;
 }
 
 /**

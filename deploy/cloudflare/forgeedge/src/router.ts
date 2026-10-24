@@ -23,7 +23,7 @@ import { vlessOverWS, vlessOverSocket } from './protocols/vless';
 import { trojanOverWS, trojanOverSocket } from './protocols/trojan';
 import { xhttpSession, xhttpToBackend } from './protocols/xhttp';
 import { forwardToBackend } from './protocols/backend';
-import { admitIP, releaseConnection } from './protocols/limits';
+import { admitIP, releaseConnection, ingressCap } from './protocols/limits';
 import type { OutboundOptions } from './protocols/outbound';
 import { handleDoH } from './dns/doh';
 import { handleSubscription } from './sub';
@@ -88,7 +88,12 @@ export async function route(request: Request, env: Env, _ctx?: ExecutionContext)
     proxyIPs: cfg.proxyIPs,
     nat64Prefixes: cfg.nat64Prefixes,
     dohUpstream: cfg.dohUpstream,
+    // The names this Worker answers on: a client asking for one is asking the
+    // Worker to dial itself, which only a relay can do.
+    workerHosts: cfg.customDomain ? [url.hostname, cfg.customDomain] : [url.hostname],
+    blockMailSubmission: cfg.blockMailSubmission,
   };
+  const ingress = ingressCap(cfg.limits);
 
   // --- 1. data path -------------------------------------------------------
   if (isUpgrade) {
@@ -120,10 +125,10 @@ export async function route(request: Request, env: Env, _ctx?: ExecutionContext)
     try {
       if (kind === 'vl') {
         return vlessOverWS(request, {
-          uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle,
+          uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, ingress,
         });
       }
-      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle });
+      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle, ingress });
     } catch (e) {
       // worker.ts turns any throw out of here into a bare 400, so without this
       // the slot leaks silently and the limiter becomes the outage.
@@ -150,9 +155,12 @@ export async function route(request: Request, env: Env, _ctx?: ExecutionContext)
           if (kind === 'xv') {
             vlessOverSocket(sock, '', {
               uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle,
+              byteStream: true, ingress,
             });
           } else {
-            trojanOverSocket(sock, '', { password: cfg.trojanPassword, outbound, handle: admit.handle });
+            trojanOverSocket(sock, '', {
+              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true, ingress,
+            });
           }
         });
       } catch (e) {

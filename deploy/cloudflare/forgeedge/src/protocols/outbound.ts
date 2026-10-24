@@ -6,15 +6,24 @@
  * all) lives in retry.ts so it stays testable outside workerd. This file is only
  * the I/O.
  *
- * The retry fires only when the first attempt produced ZERO inbound bytes, which
- * is the signature of a connection that was accepted and then blackholed —
- * exactly what a filtered path looks like, and distinguishable from a
- * destination that simply had nothing to say.
+ * The retry fires when the first attempt failed before producing a single
+ * inbound byte: the connect or the first write threw, the read errored, or the
+ * socket closed with ZERO bytes, which is the signature of a connection that was
+ * accepted and then blackholed — exactly what a filtered path looks like, and
+ * distinguishable from a destination that simply had nothing to say. The client
+ * WebSocket stays open until the retry has had its turn.
+ *
+ * Two checks run before anything is dialled: the dial guard (dialguard.ts)
+ * refuses SMTP and non-public literals outright, and a destination known to be
+ * on Cloudflare goes straight to the relay race, since the direct dial cannot
+ * succeed.
  */
 
 import { connect } from 'cloudflare:sockets';
-import { safeCloseSocket, safeCloseWebSocket, WS_OPEN, concatBytes } from './ws';
-import { retryTarget, retryTargets, type OutboundOptions } from './retry';
+import { safeCloseSocket, safeCloseWebSocket, sendRoom, WS_OPEN, concatBytes } from './ws';
+import { retryTarget, retryTargets, hasRelay, type OutboundOptions } from './retry';
+import { dialGuard } from './dialguard';
+import { classifyCF } from '../cleanip/cfcidr';
 import { dialHost } from '../common/net';
 
 export type { OutboundOptions };
@@ -42,6 +51,16 @@ const byteReader = (sock: Socket): SockReader =>
  */
 const RETRY_FIRST_BYTE_MS = 4000;
 
+/** The close for a destination the dial guard refuses: 1008, policy violation. */
+export const CLOSE_REFUSED = 1008;
+
+/** Close the client socket unless it is already going. */
+function closeClient(ws: WebSocket, code: number, reason: string): void {
+  try {
+    if (ws.readyState === WS_OPEN) ws.close(code, reason);
+  } catch { /* closed under us */ }
+}
+
 /**
  * Connect, write the first payload, then stream both directions.
  * `responseHeader` is VLESS's 2-byte prelude (null for Trojan).
@@ -56,26 +75,53 @@ export async function handleTCPOutbound(
   opts: OutboundOptions,
   log: Log,
 ): Promise<void> {
+  const verdict = dialGuard(address, port, opts);
+  if (!verdict.ok) {
+    log(`refused: ${verdict.reason}`);
+    closeClient(ws, CLOSE_REFUSED, 'destination not allowed');
+    return;
+  }
+
   const connectAndWrite = async (addr: string, p: number): Promise<Socket> => {
     const sock = connect({ hostname: dialHost(addr), port: p });
-    remote.value = sock;
     // When the client disconnects, `sock.closed` rejects with "Network
     // connection lost". That is the normal end of a proxied connection, not an
     // error; swallow it so it does not surface as an unhandled exception in the
     // Worker's error metrics. The retry path attaches its own handler too.
     sock.closed.catch(() => {});
+    try {
+      // `opened` rejects when the connection cannot be made (under workerd the
+      // first write waits for the connection and throws too; awaiting `opened`
+      // makes that explicit instead of an artefact of write buffering). Either
+      // way a refused dial throws inside the client's FIRST write, where the
+      // retry can still run before any later chunk reaches a dead socket.
+      await sock.opened;
+      const writer = sock.writable.getWriter();
+      await writer.write(firstPayload);
+      writer.releaseLock();
+    } catch (e) {
+      safeCloseSocket(sock);
+      throw e;
+    }
+    // Set only once the socket works, so a failed dial never leaves a dead
+    // socket where later client chunks would be written.
+    remote.value = sock;
     log(`connected to ${addr}:${p}`);
-    const writer = sock.writable.getWriter();
-    await writer.write(firstPayload);
-    writer.releaseLock();
     return sock;
   };
 
+  // Called from exactly one place per connection: the Cloudflare bypass below,
+  // the failed dial's catch, or the pump's no-data exit.
   const retry = async (): Promise<void> => {
+    // The client already left: nothing to retry for.
+    if (ws.readyState !== WS_OPEN) {
+      safeCloseWebSocket(ws);
+      return;
+    }
     const targets = await retryTargets(address, port, opts);
     if (targets.length === 0) {
       log('no retry strategy configured; closing');
-      ws.close(1011, 'destination unreachable');
+      closeClient(ws, 1011, 'destination unreachable');
       return;
     }
     // Happy-eyeballs RACE: fire every candidate at once and keep the first that
@@ -131,6 +177,17 @@ export async function handleTCPOutbound(
     void pumpReaderToWebSocket(winner.reader, winner.sock, ws, log).finally(() => safeCloseWebSocket(ws));
   };
 
+  // A destination that cannot work direct skips the doomed dial. Awaited, like
+  // the dial below: this runs inside the client's first write, so later chunks
+  // wait and then flow to the winner.
+  // No relay configured: dial direct anyway, so a wrong classification (a stale range list) is never worse than before.
+  const cf = classifyCF(address, opts.workerHosts);
+  if (cf && hasRelay(opts)) {
+    log(`destination is on cloudflare (${cf}); racing the relays`);
+    await retry();
+    return;
+  }
+
   try {
     const sock = await connectAndWrite(address, port);
     // Do NOT await the remote→ws relay here. This function is awaited from inside
@@ -144,12 +201,28 @@ export async function handleTCPOutbound(
     void pumpToWebSocket(sock, ws, responseHeader, retry, log)
       .catch((e) => log('relay error', String(e)));
   } catch (e) {
+    // The same signal as a socket that answered nothing, caught earlier: the
+    // client WebSocket is still open and no later chunk has gone anywhere.
     log('connection failed', String(e));
-    ws.close(1011, 'connection failed');
+    await retry();
   }
 }
 
-/** Pipe socket → WebSocket, prefixing `responseHeader` onto the first chunk. */
+/**
+ * Pipe socket → WebSocket, prefixing `responseHeader` onto the first chunk.
+ *
+ * Backpressure: over XHTTP, sendRoom() holds this pump while the client is
+ * behind, which stops the socket read and lets TCP slow the origin down.
+ *
+ * Over a WebSocket there is NO backpressure, and nothing here can add it:
+ * ws.send() never pushes back, and workerd leaves `bufferedAmount` undefined
+ * on the server socket, so there is no signal to wait on. A client that reads
+ * slower than the origin sends grows the Worker's outgoing buffer without
+ * bound (local workerd, 2 MB/s client: ~75 MB/s of growth, 1.5 GB in 20 s).
+ * What paces it today is the cost of one send per ~4 KiB socket read, which is
+ * why sends are NOT batched on this path: batching cut CPU ~10x but removed
+ * that pacing, and workerd ran out of memory mid-transfer every time.
+ */
 export async function pumpToWebSocket(
   socket: Socket,
   ws: WebSocket,
@@ -173,20 +246,27 @@ export async function pumpToWebSocket(
       } else {
         ws.send(chunk as ArrayBuffer);
       }
+      // A pending write holds pipeTo, so the socket is not read until it settles.
+      return sendRoom(ws) ?? undefined;
     },
     close() { log(`remote readable closed, sawData=${sawData}`); },
     abort(reason) { log('remote readable aborted', String(reason)); safeCloseSocket(socket); },
   });
 
+  let failed = false;
   try {
     await socket.readable.pipeTo(sink);
   } catch (e) {
     log('pumpToWebSocket exception', String(e));
     safeCloseSocket(socket);
-    safeCloseWebSocket(ws);
+    failed = true;
   }
 
-  if (!sawData && retry) await retry();
+  // Nothing came back — closed empty or errored before a byte. The client
+  // WebSocket is still open, so the retry's winner can answer on it; closing it
+  // first would leave the winner nowhere to send.
+  if (!sawData && retry) return retry();
+  if (failed) safeCloseWebSocket(ws);
 }
 
 /**
@@ -217,6 +297,8 @@ export async function pumpReaderToWebSocket(
       if (done) break;
       if (ws.readyState !== WS_OPEN) break;
       if (value && value.byteLength) ws.send(value as unknown as ArrayBuffer);
+      const room = sendRoom(ws); // XHTTP only, as in pumpToWebSocket
+      if (room) await room;
     }
   } catch (e) {
     log('winner pump exception', String(e));

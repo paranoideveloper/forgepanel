@@ -5,8 +5,11 @@ large slice of the web sits behind Cloudflare, those destinations are unreachabl
 *through the edge* unless the Worker relays them via a host that is **not** on
 Cloudflare's network.
 
-ForgeEdge has two escape hatches (both in `src/protocols/retry.ts`, and only used
-when a direct connection returns zero bytes — so non-CF traffic is untouched):
+ForgeEdge has two escape hatches (both in `src/protocols/retry.ts`). They are used
+when a direct connection fails before returning a byte (refused, a failed write, a
+read error, or zero bytes), and up front, with no direct dial, for destinations
+known to be on Cloudflare: the Worker's own host, `*.workers.dev`, `*.pages.dev`
+and literals in Cloudflare's ranges. Non-CF traffic that connects is untouched:
 
 - **`nat64`** — dial an IPv6 literal a public NAT64 gateway translates back. Zero
   infrastructure, but the *public* gateways are unreliable (measured ~25% success,

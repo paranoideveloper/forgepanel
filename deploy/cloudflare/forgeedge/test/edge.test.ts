@@ -410,3 +410,32 @@ describe('dialHost', () => {
     expect(dialHost('example.com')).toBe('example.com');
   });
 });
+
+describe('Cloudflare destination classification', () => {
+  test('the Worker host, *.workers.dev and *.pages.dev are Cloudflare, in any case', async () => {
+    const { classifyCF } = await import('../src/cleanip/cfcidr');
+    expect(classifyCF('edge.example.com', ['edge.example.com'])).toBe('the worker itself');
+    expect(classifyCF('EDGE.example.com.', ['edge.example.com'])).toBe('the worker itself');
+    expect(classifyCF('a.b.workers.dev')).toBe('workers.dev');
+    expect(classifyCF('Site.Pages.Dev')).toBe('pages.dev');
+    expect(classifyCF('workers.dev.example.com')).toBeNull();
+    expect(classifyCF('example.com', ['edge.example.com', ''])).toBeNull();
+  });
+
+  test('literals inside the published ranges are Cloudflare, mapped IPv6 too', async () => {
+    const { classifyCF, isCloudflareIP, CLOUDFLARE_CIDRS } = await import('../src/cleanip/cfcidr');
+    for (const ip of ['104.16.0.1', '172.67.1.1', '162.159.200.1', '188.114.97.7', '198.41.200.1',
+      '2606:4700::1111', '[2a06:98c0:3600::103]', '::ffff:104.16.0.1']) {
+      expect([ip, classifyCF(ip)]).toEqual([ip, 'a cloudflare range']);
+    }
+    // The edge-IP minting list is a subset of the membership list.
+    for (const cidr of CLOUDFLARE_CIDRS) expect(isCloudflareIP(cidr.split('/')[0])).toBe(true);
+  });
+
+  test('an address outside the ranges is not', async () => {
+    const { classifyCF } = await import('../src/cleanip/cfcidr');
+    for (const ip of ['192.0.2.1', '198.51.100.7', '104.15.255.255', '104.28.0.0', '2001:db8::1', '::ffff:192.0.2.1', 'example.com']) {
+      expect([ip, classifyCF(ip)]).toEqual([ip, null]);
+    }
+  });
+});

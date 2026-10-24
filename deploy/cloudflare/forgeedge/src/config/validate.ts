@@ -11,7 +11,7 @@
  * reused by `forgectl edge` on the Go side if the lead wants a pre-flight check.
  */
 
-import { type EdgeConfig, defaultConfig } from './schema';
+import { type EdgeConfig, defaultConfig, INGRESS_BOUNDS } from './schema';
 import { isValidCleanEntry } from '../cleanip/list';
 import { parseChainProxy } from '../edge/chain';
 import { safeError } from '../common/http';
@@ -41,6 +41,9 @@ export function validateConfig(cfg: EdgeConfig): string[] {
     errors.push('vlessUUID is not a valid UUID');
   }
   if (cfg.xhttp !== undefined && typeof cfg.xhttp !== 'boolean') errors.push('xhttp must be true or false');
+  if (cfg.blockMailSubmission !== undefined && typeof cfg.blockMailSubmission !== 'boolean') {
+    errors.push('blockMailSubmission must be true or false');
+  }
   if (cfg.subPattern !== undefined && !['off', 'only', 'both'].includes(cfg.subPattern)) {
     errors.push('subPattern must be off, only or both');
   }
@@ -122,6 +125,12 @@ export function validateConfig(cfg: EdgeConfig): string[] {
       if (!Number.isInteger(v) || v < 1) errors.push(`limits.${key} must be a positive integer`);
     }
     if (typeof limits.enabled !== 'boolean') errors.push('limits.enabled must be a boolean');
+    for (const [key, [lo, hi]] of [
+      ['ingressMaxBytes', INGRESS_BOUNDS.bytes], ['ingressMaxFrames', INGRESS_BOUNDS.frames],
+    ] as const) {
+      const v = limits[key];
+      if (!Number.isInteger(v) || v < lo || v > hi) errors.push(`limits.${key} must be an integer from ${lo} to ${hi}`);
+    }
   }
 
   const accounts = cfg.accounts;

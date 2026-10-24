@@ -17,6 +17,7 @@
 
 import { parseHostPort, toNAT64, isIPv4 } from '../common/net';
 import { resolveIPv4 } from '../dns/resolve';
+import { dialGuard } from './dialguard';
 import type { ProxyIPMode } from '../config/schema';
 
 export interface OutboundOptions {
@@ -24,6 +25,10 @@ export interface OutboundOptions {
   proxyIPs: string[];
   nat64Prefixes: string[];
   dohUpstream: string;
+  /** The names this Worker answers on; a destination equal to one is a loop. */
+  workerHosts?: string[];
+  /** Refuse 465/587 too, not only 25 (see dialguard.ts). */
+  blockMailSubmission?: boolean;
 }
 
 export interface RetryTarget { address: string; port: number }
@@ -42,6 +47,11 @@ export const MAX_RETRY_CANDIDATES = 8;
  * and the caller must close the connection with an error rather than silently
  * connecting somewhere else.
  *
+ * Every candidate passes the same dial guard as the direct path: a relay on
+ * port 25 or a private literal is dropped, and so is a resolved IPv4 that is
+ * not public — mapped into a NAT64 prefix it would reach the gateway's own
+ * network, not the internet.
+ *
  * NAT64 is the pure-in-Worker escape from the CF→CF refusal: no relay host, no
  * server of ours — the Worker dials an IPv6 literal that a PUBLIC NAT64 gateway
  * translates back to the real IPv4. Public gateways are unreliable and their
@@ -59,20 +69,17 @@ export async function retryTargets(
     const out: RetryTarget[] = [];
     for (const raw of opts.proxyIPs) {
       const { host, port: p } = parseHostPort(raw, true);
-      out.push({ address: host || address, port: p || port });
+      const t = { address: host || address, port: p || port };
+      if (dialGuard(t.address, t.port, opts).ok) out.push(t);
     }
     return out.slice(0, MAX_RETRY_CANDIDATES);
   }
 
   if (opts.proxyIPMode === 'nat64') {
     if (opts.nat64Prefixes.length === 0) return [];
-    let v4s: string[];
-    if (isIPv4(address)) {
-      v4s = [address];
-    } else {
-      v4s = await resolveIPv4(address, opts.dohUpstream);
-      if (v4s.length === 0) return [];
-    }
+    const v4s = (isIPv4(address) ? [address] : await resolveIPv4(address, opts.dohUpstream))
+      .filter((ip) => dialGuard(ip, port, opts).ok);
+    if (v4s.length === 0) return [];
     const out: RetryTarget[] = [];
     // Prefix-major: try the primary IP through every gateway before moving to a
     // secondary IP, so the fastest live gateway is reached with minimal walking.
@@ -86,6 +93,16 @@ export async function retryTargets(
   }
 
   return [];
+}
+
+/**
+ * Whether a relay race is configured at all, decided without resolving
+ * anything. With none, a destination is dialled directly whatever it is.
+ */
+export function hasRelay(opts: OutboundOptions): boolean {
+  if (opts.proxyIPMode === 'proxyip') return opts.proxyIPs.length > 0;
+  if (opts.proxyIPMode === 'nat64') return opts.nat64Prefixes.length > 0;
+  return false;
 }
 
 /**
