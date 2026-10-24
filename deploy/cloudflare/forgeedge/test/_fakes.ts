@@ -12,25 +12,33 @@ export type Step = Uint8Array | 'close' | Error | Promise<unknown>;
 
 export interface Behaviour {
   connect?: 'throw';
-  open?: 'reject';
+  /** 'reject' refuses the connection; a promise holds the dial open until it settles. */
+  open?: 'reject' | Promise<unknown>;
   write?: 'throw';
+  /** Writes that complete before the rest stall until the socket is closed: a slow remote. */
+  writesBeforeStall?: number;
   reply?: Step[];
 }
 
 export const enc = (s: string) => new TextEncoder().encode(s);
 export const dec = (b: ArrayBuffer | Uint8Array) => new TextDecoder().decode(b);
 
-/** What the scripted sockets saw: dials, the text written to each, and which were closed. */
+/** What the scripted sockets saw: dials, the text written to each, writers taken and chunks read on each, and which were closed. */
 export const net = {
   dials: [] as string[],
   written: new Map<string, string[]>(),
+  writers: new Map<string, number>(),
+  reads: new Map<string, number>(),
   closed: [] as string[],
 };
 
 function fakeSocket(key: string, b: Behaviour) {
   const steps = [...(b.reply ?? ['close'])];
-  const opened = b.open === 'reject' ? Promise.reject(new Error('connection refused')) : Promise.resolve({});
+  const opened = b.open === 'reject' ? Promise.reject(new Error('connection refused'))
+    : b.open instanceof Promise ? b.open.then(() => ({})) : Promise.resolve({});
   opened.catch(() => {});
+  let writes = 0;
+  const stalled: ((e: Error) => void)[] = [];
   return {
     opened,
     closed: new Promise<void>(() => {}),
@@ -41,29 +49,42 @@ function fakeSocket(key: string, b: Behaviour) {
           if (s instanceof Promise) { await s; continue; }
           if (s === 'close') c.close();
           else if (s instanceof Error) c.error(s);
-          else c.enqueue(s);
+          else { c.enqueue(s); net.reads.set(key, (net.reads.get(key) ?? 0) + 1); }
           return;
         }
       },
     }, { highWaterMark: 0 }),
-    writable: new WritableStream<ArrayBuffer | Uint8Array>({
+    writable: counted(key, new WritableStream<ArrayBuffer | Uint8Array>({
       write(chunk) {
         if (b.write === 'throw') throw new Error('broken pipe');
+        if (b.writesBeforeStall !== undefined && writes++ >= b.writesBeforeStall) {
+          return new Promise<void>((_, reject) => { stalled.push(reject); });
+        }
         if (!net.written.has(key)) net.written.set(key, []);
         net.written.get(key)!.push(dec(chunk));
       },
-    }),
+    })),
     close() {
       net.closed.push(key);
+      for (const reject of stalled.splice(0)) reject(new Error('socket closed'));
       return Promise.resolve();
     },
   };
+}
+
+/** Count the writers taken on a socket's writable side. */
+function counted<T>(key: string, w: WritableStream<T>): WritableStream<T> {
+  const take = w.getWriter.bind(w);
+  w.getWriter = () => { net.writers.set(key, (net.writers.get(key) ?? 0) + 1); return take(); };
+  return w;
 }
 
 /** Install a dialer. An unscripted destination refuses the connect. */
 export function script(map: Record<string, Behaviour>): void {
   net.dials = [];
   net.written = new Map();
+  net.reads = new Map();
+  net.writers = new Map();
   net.closed = [];
   (globalThis as { __testConnect?: unknown }).__testConnect = (addr: { hostname: string; port: number }) => {
     const key = `${addr.hostname}:${addr.port}`;

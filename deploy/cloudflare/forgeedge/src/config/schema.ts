@@ -91,6 +91,15 @@ export interface LimitsConfig {
    * key exists with its final shape before anything starts reading it.
    */
   perUUIDConcurrent: number;
+  /**
+   * Client-to-remote bytes one connection may hold queued while its remote is
+   * slower than the client. Past this, or past `ingressMaxFrames`, it is closed
+   * (1009). Enforced whether or not `enabled` is on: it bounds memory, not
+   * admission. See `protocols/ws.ts`.
+   */
+  ingressMaxBytes: number;
+  /** The same bound counted in frames, for a flood of tiny ones. */
+  ingressMaxFrames: number;
 }
 
 export interface WarpConfig {
@@ -266,7 +275,17 @@ export const DEFAULT_LIMITS: LimitsConfig = {
   perIPConcurrent: 64,
   perIPNewPerMinute: 120,
   perUUIDConcurrent: 32,
+  // A quarter of the isolate's 128 MB: room for a burst, and still several
+  // stalled uploads short of taking every session in the isolate down with it.
+  ingressMaxBytes: 32 * 1024 * 1024,
+  ingressMaxFrames: 4096,
 };
+
+/** Accepted ranges for the ingress cap; the isolate's memory is the ceiling. */
+export const INGRESS_BOUNDS = {
+  bytes: [1024 * 1024, 128 * 1024 * 1024],
+  frames: [64, 65536],
+} as const;
 
 export const DEFAULT_WARP: WarpConfig = {
   endpoints: ['engage.cloudflareclient.com:2408'],

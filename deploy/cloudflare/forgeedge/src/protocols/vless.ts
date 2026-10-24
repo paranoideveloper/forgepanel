@@ -12,8 +12,8 @@
 import { getGlobalConfig } from '../config/runtime';
 import { HeaderReader, parseVlessHeader, vlessResponseHeader } from './framing';
 import { handleTCPOutbound } from './outbound';
-import { readableFromWebSocket, safeCloseSocket, WS_OPEN, concatBytes } from './ws';
-import { releaseConnection, type ConnHandle } from './limits';
+import { readableFromWebSocket, remoteWriter, safeCloseSocket, WS_OPEN, concatBytes } from './ws';
+import { releaseConnection, type ConnHandle, type IngressCap } from './limits';
 import type { OutboundOptions } from './outbound';
 
 export interface VlessHandlerOptions {
@@ -28,6 +28,8 @@ export interface VlessHandlerOptions {
    * over several reads. Off for WebSocket, where the first message holds it.
    */
   byteStream?: boolean;
+  /** Bound on client-to-remote data queued for this connection (see ws.ts). */
+  ingress?: IngressCap;
 }
 
 export function vlessOverWS(request: Request, opts: VlessHandlerOptions): Response {
@@ -63,9 +65,15 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
     console.log(`[vless ${address}:${tag}] ${msg}`, extra ?? '');
   };
 
-  const readable = readableFromWebSocket(server, earlyData, log);
-
   const remote: { value: Socket | null } = { value: null };
+  const writeRemote = remoteWriter(remote);
+  const readable = readableFromWebSocket(server, earlyData, log, opts.ingress, () => {
+    // A client flooding the queue need not answer our close, so neither its
+    // close event nor the remote's own teardown can be waited for.
+    releaseConnection(opts.handle);
+    safeCloseSocket(remote.value);
+  });
+
   let udpWrite: ((chunk: ArrayBuffer) => Promise<void>) | null = null;
   let isDns = false;
   const header = opts.byteStream ? new HeaderReader((b) => parseVlessHeader(b, opts.uuid)) : null;
@@ -74,12 +82,7 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
     async write(chunk: ArrayBuffer) {
       if (isDns && udpWrite) return udpWrite(chunk);
 
-      if (remote.value) {
-        const writer = remote.value.writable.getWriter();
-        await writer.write(chunk);
-        writer.releaseLock();
-        return;
-      }
+      if (remote.value) return writeRemote(chunk);
 
       let parsed;
       if (header) {
@@ -115,7 +118,10 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
       );
     },
     close() { safeCloseSocket(remote.value); },
-    abort(reason) { log('readable aborted', String(reason)); },
+    // Only a client-side failure gets here (the socket errored, or the ingress
+    // cap tripped), and only once the in-flight write has settled, so a remote
+    // that was still being dialled when it happened is set by now and closed.
+    abort(reason) { log('readable aborted', String(reason)); safeCloseSocket(remote.value); },
   });
 
   readable.pipeTo(sink).catch((e) => {
@@ -125,7 +131,7 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
     // browsers see ERR_CONTENT_LENGTH_MISMATCH). This mirrors the proven
     // edgetunnel flow, which lets the client close the WebSocket once it has
     // read the response; the remote socket is reclaimed by the sink's close()
-    // handler or the pump's own error path.
+    // or abort() handler, or the pump's own error path.
     log('client->remote pipe ended', String(e));
   });
 

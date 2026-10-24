@@ -23,7 +23,7 @@ import { vlessOverWS, vlessOverSocket } from './protocols/vless';
 import { trojanOverWS, trojanOverSocket } from './protocols/trojan';
 import { xhttpSession, xhttpToBackend } from './protocols/xhttp';
 import { forwardToBackend } from './protocols/backend';
-import { admitIP, releaseConnection } from './protocols/limits';
+import { admitIP, releaseConnection, ingressCap } from './protocols/limits';
 import type { OutboundOptions } from './protocols/outbound';
 import { handleDoH } from './dns/doh';
 import { handleSubscription } from './sub';
@@ -83,6 +83,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
     workerHosts: cfg.customDomain ? [url.hostname, cfg.customDomain] : [url.hostname],
     blockMailSubmission: cfg.blockMailSubmission,
   };
+  const ingress = ingressCap(cfg.limits);
 
   // --- 1. data path -------------------------------------------------------
   if (isUpgrade) {
@@ -114,10 +115,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
     try {
       if (kind === 'vl') {
         return vlessOverWS(request, {
-          uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle,
+          uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, ingress,
         });
       }
-      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle });
+      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle, ingress });
     } catch (e) {
       // worker.ts turns any throw out of here into a bare 400, so without this
       // the slot leaks silently and the limiter becomes the outage.
@@ -143,11 +144,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
         return xhttpSession(request, (sock) => {
           if (kind === 'xv') {
             vlessOverSocket(sock, '', {
-              uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, byteStream: true,
+              uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle,
+              byteStream: true, ingress,
             });
           } else {
             trojanOverSocket(sock, '', {
-              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true,
+              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true, ingress,
             });
           }
         });

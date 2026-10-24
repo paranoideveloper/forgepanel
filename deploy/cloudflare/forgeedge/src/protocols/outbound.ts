@@ -20,7 +20,7 @@
  */
 
 import { connect } from 'cloudflare:sockets';
-import { safeCloseSocket, safeCloseWebSocket, WS_OPEN, concatBytes } from './ws';
+import { safeCloseSocket, safeCloseWebSocket, sendRoom, WS_OPEN, concatBytes } from './ws';
 import { retryTarget, retryTargets, hasRelay, type OutboundOptions } from './retry';
 import { dialGuard } from './dialguard';
 import { classifyCF } from '../cleanip/cfcidr';
@@ -208,7 +208,21 @@ export async function handleTCPOutbound(
   }
 }
 
-/** Pipe socket → WebSocket, prefixing `responseHeader` onto the first chunk. */
+/**
+ * Pipe socket → WebSocket, prefixing `responseHeader` onto the first chunk.
+ *
+ * Backpressure: over XHTTP, sendRoom() holds this pump while the client is
+ * behind, which stops the socket read and lets TCP slow the origin down.
+ *
+ * Over a WebSocket there is NO backpressure, and nothing here can add it:
+ * ws.send() never pushes back, and workerd leaves `bufferedAmount` undefined
+ * on the server socket, so there is no signal to wait on. A client that reads
+ * slower than the origin sends grows the Worker's outgoing buffer without
+ * bound (local workerd, 2 MB/s client: ~75 MB/s of growth, 1.5 GB in 20 s).
+ * What paces it today is the cost of one send per ~4 KiB socket read, which is
+ * why sends are NOT batched on this path: batching cut CPU ~10x but removed
+ * that pacing, and workerd ran out of memory mid-transfer every time.
+ */
 export async function pumpToWebSocket(
   socket: Socket,
   ws: WebSocket,
@@ -232,6 +246,8 @@ export async function pumpToWebSocket(
       } else {
         ws.send(chunk as ArrayBuffer);
       }
+      // A pending write holds pipeTo, so the socket is not read until it settles.
+      return sendRoom(ws) ?? undefined;
     },
     close() { log(`remote readable closed, sawData=${sawData}`); },
     abort(reason) { log('remote readable aborted', String(reason)); safeCloseSocket(socket); },
@@ -281,6 +297,8 @@ export async function pumpReaderToWebSocket(
       if (done) break;
       if (ws.readyState !== WS_OPEN) break;
       if (value && value.byteLength) ws.send(value as unknown as ArrayBuffer);
+      const room = sendRoom(ws); // XHTTP only, as in pumpToWebSocket
+      if (room) await room;
     }
   } catch (e) {
     log('winner pump exception', String(e));

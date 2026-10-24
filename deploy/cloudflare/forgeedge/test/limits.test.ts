@@ -18,6 +18,7 @@ import { validateConfig } from '../src/config/validate';
 import type { LimitsConfig } from '../src/config/schema';
 
 const LIM: LimitsConfig = {
+  ...DEFAULT_LIMITS,
   enabled: true,
   perIPConcurrent: 8,
   perIPNewPerMinute: 1,

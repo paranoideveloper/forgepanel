@@ -134,6 +134,10 @@ export const GROUPS: readonly Group[] = [
       { path: 'limits.perIPNewPerMinute', label: 'اتصال جدید هر IP در دقیقه', kind: 'number', min: 0, max: 10000 },
       { path: 'limits.perUUIDConcurrent', label: 'اتصال هم‌زمان به‌ازای هر رمز', kind: 'number', min: 0, max: 4096,
         help: 'تعریف شده ولی هنوز اعمال نمی‌شود.' },
+      { path: 'limits.ingressMaxBytes', label: 'سقف صف ورودی هر اتصال (بایت)', kind: 'number', min: 1048576, max: 134217728,
+        help: 'وقتی کاربر سریع‌تر از مقصد آپلود می‌کند، داده در حافظه صف می‌شود. از این بیشتر، اتصال با کد 1009 بسته می‌شود تا حافظه‌ی Worker پر نشود و بقیه‌ی کاربران قطع نشوند. حتی وقتی محدودیت‌ها خاموش است اعمال می‌شود.' },
+      { path: 'limits.ingressMaxFrames', label: 'سقف تعداد فریم در صف ورودی', kind: 'number', min: 64, max: 65536,
+        help: 'همان سقف، به تعداد فریم؛ برای سیلی از فریم‌های خیلی کوچک.' },
     ],
   },
   {

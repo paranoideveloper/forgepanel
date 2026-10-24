@@ -30,7 +30,7 @@
  * prevent, so it is idempotent and hooked twice on purpose.
  */
 
-import type { LimitsConfig } from '../config/schema';
+import { type LimitsConfig, DEFAULT_LIMITS, INGRESS_BOUNDS } from '../config/schema';
 
 /** Handed to the protocol handler so it can give the slot back. */
 export interface ConnHandle {
@@ -173,6 +173,27 @@ export function releaseConnection(handle: ConnHandle | undefined): void {
   if (!e) return;
   if (e.live > 0) e.live -= 1;
   e.lastSeen = Date.now();
+}
+
+/** What one connection may hold queued between the client and its remote socket. */
+export interface IngressCap {
+  maxBytes: number;
+  maxFrames: number;
+}
+
+/**
+ * The per-connection ingress cap (enforced in ws.ts). Unlike the IP bounds it
+ * applies whether or not `enabled` is on: it bounds memory, not admission, and
+ * one session past it can take the isolate down with every session sharing it.
+ * So a value outside its range falls back to the default, never to no cap.
+ */
+export function ingressCap(cfg: LimitsConfig | undefined): IngressCap {
+  const pick = (v: unknown, [lo, hi]: readonly [number, number], fallback: number): number =>
+    Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : fallback;
+  return {
+    maxBytes: pick(cfg?.ingressMaxBytes, INGRESS_BOUNDS.bytes, DEFAULT_LIMITS.ingressMaxBytes),
+    maxFrames: pick(cfg?.ingressMaxFrames, INGRESS_BOUNDS.frames, DEFAULT_LIMITS.ingressMaxFrames),
+  };
 }
 
 /** Observability, and the assertion surface for the release hooks. */
