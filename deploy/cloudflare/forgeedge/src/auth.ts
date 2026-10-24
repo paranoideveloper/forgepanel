@@ -18,8 +18,8 @@
 
 import { b64RawURL, b64AnyDecode } from './common/encoding';
 import { timingSafeEqual } from './common/http';
+import { verifyPassword, type PasswordCheck } from './common/password';
 import type { EdgeSecrets } from './config/schema';
-import { hashPassword } from './config/store';
 
 const TE = new TextEncoder();
 const TD = new TextDecoder();
@@ -81,9 +81,8 @@ export async function isAuthenticated(request: Request, secrets: EdgeSecrets): P
   return verifySession(secrets, readCookie(request, SESSION_COOKIE));
 }
 
-export function checkPassword(secrets: EdgeSecrets, password: string): boolean {
-  if (!secrets.adminHash) return false;
-  return timingSafeEqual(hashPassword(secrets.adminSalt, password), secrets.adminHash);
+export async function checkPassword(secrets: EdgeSecrets, password: string): Promise<PasswordCheck> {
+  return verifyPassword(secrets.adminSalt, password, secrets.adminHash);
 }
 
 /**

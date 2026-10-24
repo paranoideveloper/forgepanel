@@ -12,7 +12,8 @@ import {
   matchSecurePath, issueSession, verifySession, checkPassword,
   readCookie, sessionCookieHeader, clearSessionCookie, SESSION_COOKIE,
 } from '../src/auth';
-import { randomSecurePath, randomToken, hashPassword, migrateConfig } from '../src/config/store';
+import { randomSecurePath, randomToken, migrateConfig } from '../src/config/store';
+import { hashPassword, legacyPasswordHash } from '../src/common/password';
 import { timingSafeEqual } from '../src/common/http';
 import type { EdgeSecrets } from '../src/config/schema';
 
@@ -25,7 +26,7 @@ function secrets(overrides: Partial<EdgeSecrets> = {}): EdgeSecrets {
     sessionKey: 'unit-test-session-key-0123456789',
     feedPushToken: 'push-token',
     adminSalt: salt,
-    adminHash: hashPassword(salt, 'correct-horse-battery'),
+    adminHash: legacyPasswordHash(salt, 'correct-horse-battery'),
     createdAt: '2026-01-01T00:00:00Z',
     rotatedAt: '2026-01-01T00:00:00Z',
     ...overrides,
@@ -155,22 +156,26 @@ describe('sessions', () => {
 });
 
 describe('password check', () => {
-  test('accepts the right password and rejects everything else', () => {
-    const s = secrets();
-    expect(checkPassword(s, 'correct-horse-battery')).toBe(true);
-    expect(checkPassword(s, 'correct-horse-batter')).toBe(false);
-    expect(checkPassword(s, 'Correct-Horse-Battery')).toBe(false);
-    expect(checkPassword(s, '')).toBe(false);
+  const ok = async (s: EdgeSecrets, pw: string) => (await checkPassword(s, pw)).ok;
+
+  test('accepts the right password and rejects everything else', async () => {
+    for (const s of [secrets(), secrets({ adminHash: await hashPassword('testsalt', 'correct-horse-battery') })]) {
+      expect(await ok(s, 'correct-horse-battery')).toBe(true);
+      expect(await ok(s, 'correct-horse-batter')).toBe(false);
+      expect(await ok(s, 'Correct-Horse-Battery')).toBe(false);
+      expect(await ok(s, '')).toBe(false);
+    }
   });
 
-  test('an unset password never authenticates, not even with the empty string', () => {
+  test('an unset password never authenticates, not even with the empty string', async () => {
     const s = secrets({ adminHash: '' });
-    expect(checkPassword(s, '')).toBe(false);
-    expect(checkPassword(s, 'anything')).toBe(false);
+    expect(await ok(s, '')).toBe(false);
+    expect(await ok(s, 'anything')).toBe(false);
   });
 
-  test('the same password under a different salt yields a different hash', () => {
-    expect(hashPassword('salt-a', 'pw')).not.toBe(hashPassword('salt-b', 'pw'));
+  test('the same password under a different salt yields a different hash', async () => {
+    expect(await hashPassword('salt-a', 'pw')).not.toBe(await hashPassword('salt-b', 'pw'));
+    expect(legacyPasswordHash('salt-a', 'pw')).not.toBe(legacyPasswordHash('salt-b', 'pw'));
   });
 });
 

@@ -116,6 +116,47 @@ export interface UpdateInfo {
  * internet is a supply-chain compromise waiting to happen, and the operator
  * loses the ability to see the diff before it runs.
  */
+/** True when dotted version `a` is newer than `b` ("1.10.0" > "1.9.3"). */
+export function newerVersion(a: string, b: string): boolean {
+  const pa = a.split('.').map((p) => parseInt(p, 10) || 0);
+  const pb = b.split('.').map((p) => parseInt(p, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d > 0;
+  }
+  return false;
+}
+
+export interface UpdateView {
+  updateAvailable: boolean;
+  latest: string;
+  /** Only ever a github.com https link: the panel puts it in an href. */
+  releaseURL?: string;
+  checkedAt: string;
+}
+
+/**
+ * The stored update check, re-judged against the version running now.
+ *
+ * The stored `updateAvailable` was computed against whatever was running when
+ * the check ran; after the bot uploads a newer bundle onto the same KV it would
+ * keep advertising an update that is already installed. Everything is checked
+ * on the way out because KV is outside this code's control.
+ */
+export function cachedUpdateView(info: Partial<UpdateInfo> | null, running: string): UpdateView | null {
+  if (!info || typeof info !== 'object') return null;
+  const latest = typeof info.latest === 'string' && /^[0-9A-Za-z.+-]{1,40}$/.test(info.latest) ? info.latest : '';
+  if (!latest) return null;
+  const url = typeof info.releaseURL === 'string' && info.releaseURL.length <= 300
+    && /^https:\/\/github\.com\/[\w.\-/]+$/.test(info.releaseURL) ? info.releaseURL : undefined;
+  return {
+    updateAvailable: newerVersion(latest.replace(/^v/, ''), running),
+    latest,
+    releaseURL: url,
+    checkedAt: typeof info.checkedAt === 'string' ? info.checkedAt.slice(0, 40) : '',
+  };
+}
+
 export async function checkForUpdate(repo: string, current: string): Promise<UpdateInfo> {
   const checkedAt = new Date().toISOString();
   try {

@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 import { handlePanelAPI, type PanelContext } from '../src/panel/handler';
 import { panelHTML } from '../src/panel/ui';
 import { defaultConfig, KV_KEYS, type EdgeSecrets } from '../src/config/schema';
-import { hashPassword } from '../src/config/store';
+import { legacyPasswordHash } from '../src/common/password';
 import type { WarpAccount } from '../src/warp/account';
 
 const PATH = 'k7m2qxr9tzab34cd6efg8hjk';
@@ -39,7 +39,7 @@ function secrets(): EdgeSecrets {
     sessionKey: 'unit-test-session-key-0123456789',
     feedPushToken: PUSH,
     adminSalt: salt,
-    adminHash: hashPassword(salt, 'correct-horse-battery'),
+    adminHash: legacyPasswordHash(salt, 'correct-horse-battery'),
     createdAt: '2026-01-01T00:00:00Z',
     rotatedAt: '2026-01-01T00:00:00Z',
   };

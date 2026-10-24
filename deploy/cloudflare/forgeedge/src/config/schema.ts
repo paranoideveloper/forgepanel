@@ -227,7 +227,11 @@ export interface EdgeSecrets {
   sessionKey: string;
   /** Bearer the ForgePanel VPS presents when pushing the canonical feed. */
   feedPushToken: string;
-  /** Argon-less but salted: sha256(salt + password). Empty until first setup. */
+  /**
+   * Salted PBKDF2-SHA256 in a self-describing string (common/password.ts); an
+   * older plain salted SHA-256 still verifies and is upgraded on the next
+   * sign-in. Empty until first setup.
+   */
   adminSalt: string;
   adminHash: string;
   createdAt: string;

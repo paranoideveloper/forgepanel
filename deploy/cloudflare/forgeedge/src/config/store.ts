@@ -15,7 +15,7 @@ import {
   type EdgeConfig, type EdgeSecrets, KV_KEYS, CONFIG_VERSION, defaultConfig,
 } from './schema';
 import { b64RawURL } from '../common/encoding';
-import { sha256Hex } from '../common/sha';
+import { hashPassword } from '../common/password';
 
 /** URL-safe random token of `bytes` entropy. 16 bytes ⇒ 22 chars. */
 export function randomToken(bytes = 16): string {
@@ -40,11 +40,7 @@ export function randomSecurePath(len = 24): string {
   return out;
 }
 
-export function hashPassword(salt: string, password: string): string {
-  return sha256Hex(`forgeedge:${salt}:${password}`);
-}
-
-function newSecrets(env: Env): EdgeSecrets {
+async function newSecrets(env: Env): Promise<EdgeSecrets> {
   const now = new Date().toISOString();
   const salt = randomToken(12);
   return {
@@ -54,7 +50,7 @@ function newSecrets(env: Env): EdgeSecrets {
     sessionKey: randomToken(32),
     feedPushToken: env.FEED_PUSH_TOKEN || randomToken(24),
     adminSalt: salt,
-    adminHash: env.ADMIN_PASSWORD ? hashPassword(salt, env.ADMIN_PASSWORD) : '',
+    adminHash: env.ADMIN_PASSWORD ? await hashPassword(salt, env.ADMIN_PASSWORD) : '',
     createdAt: now,
     rotatedAt: now,
   };
@@ -144,7 +140,7 @@ export async function loadSecrets(env: Env): Promise<EdgeSecrets> {
   }
 
   if (!found) {
-    const fresh = newSecrets(env);
+    const fresh = await newSecrets(env);
     await saveSecrets(env, fresh);
     // The operator has no other way to learn the path on a fresh deploy.
     console.log(`[forgeedge] bootstrapped. Panel: /${fresh.securePath}/panel`);
@@ -156,7 +152,7 @@ export async function loadSecrets(env: Env): Promise<EdgeSecrets> {
   // password; only what is actually absent is minted.
   const missing = REQUIRED_SECRET_FIELDS.filter((k) => !found![k]);
   if (missing.length) {
-    const fresh = newSecrets(env);
+    const fresh = await newSecrets(env);
     const repaired = { ...fresh, ...found } as EdgeSecrets;
     for (const k of missing) repaired[k] = fresh[k];
     await saveSecrets(env, repaired);

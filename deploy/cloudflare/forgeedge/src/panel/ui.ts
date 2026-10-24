@@ -13,12 +13,21 @@
 
 import { GROUPS } from './fields';
 import { panelScript } from './script';
+import { authScript } from './authui';
 
 export function panelHTML(securePath: string, needsSetup: boolean): string {
+  // The manifest and icons live under the secure path only (panel/manifest.ts);
+  // naming an icon here also stops browsers probing the root for /favicon.ico.
+  const base = `/${esc(securePath)}`;
   return `<!doctype html>
 <html lang="fa" dir="rtl"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111827" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="${base}/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="${base}/icon.svg">
+<link rel="apple-touch-icon" href="${base}/icon.png">
 <title>ForgeEdge</title>
 <style>
 /* Light is the base and dark is the override, so a token defined once is never
@@ -62,7 +71,12 @@ header{position:sticky;top:0;z-index:20;background:var(--card);border-bottom:1px
 .grow{flex:1}
 .pill{font-size:.72rem;padding:.15rem .5rem;border-radius:999px;background:var(--raised);
   border:1px solid var(--line);color:var(--mut)}
-.pill.ok{color:var(--ok)} .pill.bad{color:var(--bad)}
+.pill.ok{color:var(--ok)} .pill.bad{color:var(--bad)} .pill.warn{color:var(--warn)}
+a.pill{text-decoration:none}
+.linkbtn{all:unset;cursor:pointer;color:var(--acc);font-size:.83rem}
+.linkbtn:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:4px}
+#recover{margin-top:1rem;border-top:1px solid var(--line);padding-top:.9rem}
+#recover .f{margin-bottom:.65rem}
 
 .wrap{max-width:1180px;margin:0 auto;padding:1rem;display:grid;grid-template-columns:210px 1fr;gap:1rem;align-items:start}
 @media (max-width:860px){ .wrap{grid-template-columns:1fr} nav.side{position:static;flex-direction:row;overflow-x:auto} }
@@ -162,10 +176,13 @@ body.simple .adv-only{display:none !important}
 <header>
   <span class="brand">Forge<span class="dot">Edge</span></span>
   <span class="pill" id="verPill">—</span>
+  <a class="pill warn" id="updPill" target="_blank" rel="noopener noreferrer" hidden></a>
   <span class="grow"></span>
   <div id="modebar" hidden><button id="mSimple" class="on">ساده</button><button id="mAdv">پیشرفته</button></div>
   <input id="search" type="text" placeholder="جستجوی تنظیمات…" hidden>
+  <button class="btn ghost" id="copyUrl" hidden>کپی لینک پنل</button>
   <button class="btn ghost" id="theme" title="تم">◐</button>
+  <button class="btn ghost" id="logout" title="همه‌ی نشست‌ها بسته می‌شوند" hidden>خروج</button>
 </header>
 
 <section class="login" id="login">
@@ -178,6 +195,7 @@ body.simple .adv-only{display:none !important}
   ${needsSetup ? '<div class="f"><label for="tok">توکن استقرار</label><input id="tok" type="password" autocomplete="off"></div>' : ''}
   <div class="f"><label for="pw">رمز</label><input id="pw" type="password" autocomplete="current-password"></div>
   <div class="actions"><button class="btn" id="doLogin">${needsSetup ? 'ثبت رمز' : 'ورود'}</button></div>
+  ${needsSetup ? '' : recoveryHTML()}
 </section>
 
 <div class="wrap" id="app" hidden>
@@ -194,8 +212,26 @@ body.simple .adv-only{display:none !important}
 const SECURE_PATH = ${jsonForScript(securePath)};
 const GROUPS = ${jsonForScript(GROUPS)};
 ${panelScript()}
+${authScript()}
 </script>
 </body></html>`;
+}
+
+/**
+ * Forgot-password: a new password set with the deploy token, through the same
+ * bearer-authenticated route the bot uses. It never asks for a Cloudflare API
+ * token — a panel that collects account credentials to reset its own password
+ * hands whoever can phish that page the whole account.
+ */
+function recoveryHTML(): string {
+  return `<p style="margin:.8rem 0 0"><button class="linkbtn" id="forgot" type="button">رمز را فراموش کرده‌ای؟</button></p>
+  <div id="recover" hidden>
+    <p class="blurb">اگر پنل را با ربات ساختی، ساده‌تر است رمز را از خود ربات عوض کنی (دکمه 🔑). وگرنه یک رمز تازه با توکن استقرار بگذار — همان که در پنل (پیشرفته ← پنل) با دکمه‌ی «کپی توکن استقرار» برداشته‌ای. همه‌ی نشست‌های دیگر بسته می‌شوند.</p>
+    <div class="f"><label for="rtok">توکن استقرار</label><input id="rtok" type="password" autocomplete="off"></div>
+    <div class="f"><label for="rpw">رمز تازه (حداقل ۱۰ نویسه)</label><input id="rpw" type="password" autocomplete="new-password"></div>
+    <div class="f"><label for="rpw2">تکرار رمز تازه</label><input id="rpw2" type="password" autocomplete="new-password"></div>
+    <div class="actions"><button class="btn" id="doRecover">ثبت رمز تازه</button></div>
+  </div>`;
 }
 
 /**

@@ -164,7 +164,8 @@ function renderPanes() {
     for (const g of GROUPS) {
       parts.push('<section data-pane="' + g.id + '"><h2>' + esc(g.title) + '</h2>' +
         (g.blurb ? '<p class="blurb">' + esc(g.blurb) + '</p>' : '') +
-        '<div class="grid">' + g.fields.map(controlHTML).join('') + '</div></section>');
+        '<div class="grid">' + g.fields.map(controlHTML).join('') + '</div>' +
+        (g.id === 'panel' ? accountPaneHTML() : '') + '</section>');
     }
     parts.push(toolsPane());
     parts.push(expertPane());
@@ -333,6 +334,7 @@ function applyStatusToDOM() {
 async function loadAll() {
   STATUS = await api('/status');
   if (STATUS.version) $('verPill').textContent = 'v' + STATUS.version;
+  renderUpdateBadge(STATUS.update);
   CFG = await api('/config');
   DRAFT = JSON.parse(JSON.stringify(CFG));
   fillForm();
@@ -389,7 +391,8 @@ function wirePane() {
   tool('doProbe', () => api('/clean-ip/probe?target=' + encodeURIComponent($('probe').value)), 'تست شد');
   tool('doRefreshExt', () => api('/external/refresh', { method: 'POST' }), 'ساب خارجی تازه شد');
   tool('doScan', () => api('/warp/scan'), 'اسکن شد');
-  tool('checkUpdate', () => api('/update-check'), 'بررسی شد');
+  tool('checkUpdate', () => api('/update-check').then((u) => { renderUpdateBadge(u); return u; }), 'بررسی شد');
+  wireAccountPane();
   bind('storeWarp', async () => {
     try {
       await api('/warp/accounts', {
@@ -401,6 +404,20 @@ function wirePane() {
 }
 
 /* ---------- login ---------- */
+// After any sign-in that set a session: the password, first run, or recovery.
+async function enterApp() {
+  $('login').hidden = true;
+  $('app').hidden = false;
+  try { SIMPLE = localStorage.getItem('forgeedge.mode') !== 'advanced'; } catch (_) {}
+  document.body.classList.toggle('simple', SIMPLE);
+  wireGlobal();
+  $('mSimple').classList.toggle('on', SIMPLE);
+  $('mAdv').classList.toggle('on', !SIMPLE);
+  showHeaderTools();
+  renderNav(); renderPanes(); bindInputs(); wirePane();
+  await loadAll();
+  showPane('overview');
+}
 $('doLogin').onclick = async () => {
   try {
     const headers = { 'Content-Type': 'application/json' };
@@ -411,16 +428,7 @@ $('doLogin').onclick = async () => {
       method: 'POST', headers,
       body: JSON.stringify({ password: $('pw').value }),
     });
-    $('login').hidden = true;
-    $('app').hidden = false;
-    try { SIMPLE = localStorage.getItem('forgeedge.mode') !== 'advanced'; } catch (_) {}
-    document.body.classList.toggle('simple', SIMPLE);
-    wireGlobal();
-    $('mSimple').classList.toggle('on', SIMPLE);
-    $('mAdv').classList.toggle('on', !SIMPLE);
-    renderNav(); renderPanes(); bindInputs(); wirePane();
-    await loadAll();
-    showPane('overview');
+    await enterApp();
     toast('خوش آمدی');
   } catch (e) { toast(e.message, true); }
 };

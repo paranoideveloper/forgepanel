@@ -1,21 +1,20 @@
 /**
  * Panel API, all under `/<securePath>/api/…`.
  *
- * Authorisation model: every route except `/login` requires a valid session. The
- * secure path gets you to the door; the password opens it.
+ * Authorisation model: every route except `/login` and `/logout` requires a
+ * valid session or the machine token. The secure path gets you to the door; the
+ * password opens it.
  */
 
 import type { Env } from '../env';
 import type { EdgeConfig, EdgeSecrets } from '../config/schema';
 import { KV_KEYS } from '../config/schema';
-import { HttpStatus, respond, safeError, timingSafeEqual } from '../common/http';
+import { HttpStatus, respond, safeError } from '../common/http';
+import { clearSessionCookie } from '../auth';
 import {
-  checkPassword, clearSessionCookie, isAuthenticated, issueSession, sessionCookieHeader,
-} from '../auth';
-import {
-  loadConfig, saveConfig, saveSecrets, rotateSecurePath, hashPassword, randomToken, migrateConfig,
-  getJSON, putJSON,
+  loadConfig, saveConfig, rotateSecurePath, migrateConfig, getJSON, putJSON,
 } from '../config/store';
+import { handleLogin, handleLogout, handlePasswordSet, identifyCaller } from './authapi';
 import { loadCleanIPs, refreshCleanIPs, isValidCleanEntry } from '../cleanip/list';
 import { refreshExternalSubs, loadExternalNodes } from '../edge/external';
 import { probeCleanIP } from '../cleanip/probe';
@@ -23,7 +22,9 @@ import { validateConfig } from '../config/validate';
 import { scanWarpEndpoints } from '../warp/scanner';
 import type { WarpAccount } from '../warp/account';
 import { wireguardConf } from '../warp/config';
-import { checkForUpdate, status as deployStatus, type CfCredentials } from '../deploy/cloudflare';
+import {
+  checkForUpdate, cachedUpdateView, status as deployStatus, type CfCredentials, type UpdateInfo,
+} from '../deploy/cloudflare';
 import { sanitizeFeed, type CanonicalFeed, emptyFeed } from '../edge/feed';
 import { VERSION } from '../version';
 
@@ -46,86 +47,41 @@ export async function handlePanelAPI(
   const { env, secrets } = ctx;
   const route = segments.join('/');
 
-  // The machine credential (the deploy/feed push token). A browser authenticates
-  // with the session cookie the password issued; the bot and the ForgePanel VPS
-  // have no browser and authenticate with this token instead.
-  const bearer = (request.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
-  const machineAuthed = bearer !== '' && timingSafeEqual(bearer, secrets.feedPushToken);
+  // A browser authenticates with the session cookie the password issued; the
+  // bot and the ForgePanel VPS have no browser and present the machine
+  // credential (the deploy/feed push token) as a bearer instead. Credential
+  // guesses on either are throttled per IP (authapi.ts, throttle.ts).
+  const caller = await identifyCaller(request, secrets);
+  if (caller instanceof Response) return caller;
 
-  // --- login is the only unauthenticated route ---------------------------
-  if (route === 'login') {
-    if (request.method !== 'POST') return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'POST only');
-    const body = (await request.json().catch(() => ({}))) as { password?: string };
-    const password = body.password ?? '';
-
-    // First-run: no password has ever been set. This used to accept the FIRST
-    // anonymous POST — and the secure path is inside every subscription URL, so
-    // anyone holding a user's link could claim the panel. Only the holder of the
-    // deploy token may set the first password now.
-    if (!secrets.adminHash) {
-      if (!machineAuthed) {
-        return respond(false, HttpStatus.UNAUTHORIZED,
-          'No password is set yet. Set it from your bot (🔑), or enter the deploy token.');
-      }
-      if (password.length < 10) {
-        return respond(false, HttpStatus.BAD_REQUEST, 'Choose a password of at least 10 characters.');
-      }
-      secrets.adminSalt = randomToken(12);
-      secrets.adminHash = hashPassword(secrets.adminSalt, password);
-      await saveSecrets(env, secrets);
-      const token = await issueSession(secrets);
-      return respond(true, HttpStatus.OK, 'Password set.', { firstRun: true },
-        { 'Set-Cookie': sessionCookieHeader(token) });
-    }
-
-    if (!checkPassword(secrets, password)) {
-      return respond(false, HttpStatus.UNAUTHORIZED, 'Wrong password.');
-    }
-    const token = await issueSession(secrets);
-    return respond(true, HttpStatus.OK, 'Signed in.', { firstRun: false },
-      { 'Set-Cookie': sessionCookieHeader(token) });
-  }
-
-  if (route === 'logout') {
-    return respond(true, HttpStatus.OK, 'Signed out.', null, { 'Set-Cookie': clearSessionCookie() });
-  }
+  // --- login and logout are the only unauthenticated routes ---------------
+  if (route === 'login') return handleLogin(request, ctx, caller);
+  if (route === 'logout') return handleLogout(request, ctx, caller);
 
   // --- everything below requires a session OR the machine push token ------
-  // A browser authenticates with the session cookie the password issued. The
-  // ForgePanel VPS has no browser and no admin password, so it authenticates
-  // with the feed push token it already holds — enough to drive machine-safe
-  // actions (register WARP, read config, download a WARP .conf) but it never
-  // sees the admin password.
-  if (!machineAuthed && !(await isAuthenticated(request, secrets))) {
+  // The ForgePanel VPS has no admin password, so the push token it already
+  // holds is enough to drive machine-safe actions (register WARP, read config,
+  // download a WARP .conf) without it ever seeing the password.
+  if (!caller.machine && !caller.session) {
     return respond(false, HttpStatus.UNAUTHORIZED, 'Unauthorized.');
   }
 
   switch (route) {
-    case 'password': {
-      // Set or change the admin password (the bot's 🔑 button uses this with the
-      // deploy token, so each user picks their own). Rotating the session key
-      // signs out every existing session.
-      if (request.method !== 'PUT') return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'PUT only');
-      const body = (await request.json().catch(() => ({}))) as { password?: unknown };
-      const password = typeof body.password === 'string' ? body.password : '';
-      if (password.length < 10) {
-        return respond(false, HttpStatus.BAD_REQUEST, 'Choose a password of at least 10 characters.');
-      }
-      secrets.adminSalt = randomToken(12);
-      secrets.adminHash = hashPassword(secrets.adminSalt, password);
-      secrets.sessionKey = randomToken(32);
-      await saveSecrets(env, secrets);
-      return respond(true, HttpStatus.OK, 'Password set. Every other session was signed out.');
-    }
+    case 'password':
+      return handlePasswordSet(request, ctx, caller);
 
     case 'status': {
       const clean = await loadCleanIPs(env);
       const feed = (await getJSON<CanonicalFeed>(env, KV_KEYS.feed)) ?? emptyFeed();
       const external = await loadExternalNodes(env);
+      const update = await getJSON<UpdateInfo>(env, KV_KEYS.updateCheck);
       const creds = credentials(env);
       const base = `${ctx.origin}/${secrets.securePath}`;
       return respond(true, HttpStatus.OK, undefined, {
         version: VERSION,
+        // The last update check (cron or the Tools button), judged against the
+        // version running NOW — the stored result predates any later upload.
+        update: cachedUpdateView(update, VERSION),
         host: ctx.host,
         panel: `${base}/panel`,
         dohEndpoint: `${base}/dns-query`,

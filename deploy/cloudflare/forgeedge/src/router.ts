@@ -29,6 +29,7 @@ import { handleDoH } from './dns/doh';
 import { handleSubscription } from './sub';
 import { handlePanelAPI, handleFeedPush } from './panel/handler';
 import { panelHTML } from './panel/ui';
+import { appAsset } from './panel/manifest';
 import { landingHTML } from './panel/landing';
 import { handleTelegram } from './telegram/bot';
 import { getJSON } from './config/store';
@@ -172,6 +173,14 @@ export async function route(request: Request, env: Env): Promise<Response> {
           'X-Content-Type-Options': 'nosniff',
         },
       });
+
+    // The panel's install manifest and icon. Here and nowhere else: at the root
+    // they would fingerprint the Worker (see panel/manifest.ts). Like the panel
+    // page they need no session — browsers fetch manifests without cookies.
+    case 'manifest.webmanifest':
+    case 'icon.svg':
+    case 'icon.png':
+      return appAsset(head, secrets.securePath);
 
     case 'api':
       return handlePanelAPI(request, rest, { env, cfg, secrets, origin, host: url.hostname });
