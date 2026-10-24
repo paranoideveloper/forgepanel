@@ -7,7 +7,7 @@
  */
 
 import { getGlobalConfig } from '../config/runtime';
-import { parseTrojanHeader } from './framing';
+import { HeaderReader, parseTrojanHeader } from './framing';
 import { handleTCPOutbound, type OutboundOptions } from './outbound';
 import { readableFromWebSocket, safeCloseSocket, safeCloseWebSocket } from './ws';
 import { releaseConnection, type ConnHandle } from './limits';
@@ -17,6 +17,8 @@ export interface TrojanHandlerOptions {
   outbound: OutboundOptions;
   /** The limiter slot the router took for this connection, given back on close. */
   handle?: ConnHandle;
+  /** The transport is a byte stream (XHTTP): see VlessHandlerOptions.byteStream. */
+  byteStream?: boolean;
 }
 
 export function trojanOverWS(request: Request, opts: TrojanHandlerOptions): Response {
@@ -52,6 +54,7 @@ export function trojanOverSocket(server: WebSocket, earlyData: string, opts: Tro
   const readable = readableFromWebSocket(server, earlyData, log);
 
   const remote: { value: Socket | null } = { value: null };
+  const header = opts.byteStream ? new HeaderReader((b) => parseTrojanHeader(b, opts.password)) : null;
 
   const sink = new WritableStream({
     async write(chunk: ArrayBuffer) {
@@ -62,7 +65,14 @@ export function trojanOverSocket(server: WebSocket, earlyData: string, opts: Tro
         return;
       }
 
-      const parsed = parseTrojanHeader(chunk, opts.password);
+      let parsed;
+      if (header) {
+        const got = header.feed(chunk);
+        if (!got) return; // the rest of the header is still on its way
+        ({ buf: chunk, parsed } = got);
+      } else {
+        parsed = parseTrojanHeader(chunk, opts.password);
+      }
       if (!parsed.ok) throw new Error(parsed.message);
 
       address = parsed.addressRemote;

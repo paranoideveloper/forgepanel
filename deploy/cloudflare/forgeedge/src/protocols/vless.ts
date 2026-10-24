@@ -10,7 +10,7 @@
  */
 
 import { getGlobalConfig } from '../config/runtime';
-import { parseVlessHeader, vlessResponseHeader } from './framing';
+import { HeaderReader, parseVlessHeader, vlessResponseHeader } from './framing';
 import { handleTCPOutbound } from './outbound';
 import { readableFromWebSocket, safeCloseSocket, WS_OPEN, concatBytes } from './ws';
 import { releaseConnection, type ConnHandle } from './limits';
@@ -23,6 +23,11 @@ export interface VlessHandlerOptions {
   dohUpstream: string;
   /** The limiter slot the router took for this connection, given back on close. */
   handle?: ConnHandle;
+  /**
+   * The transport is a byte stream (XHTTP), so the request header can arrive
+   * over several reads. Off for WebSocket, where the first message holds it.
+   */
+  byteStream?: boolean;
 }
 
 export function vlessOverWS(request: Request, opts: VlessHandlerOptions): Response {
@@ -63,6 +68,7 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
   const remote: { value: Socket | null } = { value: null };
   let udpWrite: ((chunk: ArrayBuffer) => Promise<void>) | null = null;
   let isDns = false;
+  const header = opts.byteStream ? new HeaderReader((b) => parseVlessHeader(b, opts.uuid)) : null;
 
   const sink = new WritableStream({
     async write(chunk: ArrayBuffer) {
@@ -75,7 +81,14 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
         return;
       }
 
-      const parsed = parseVlessHeader(chunk, opts.uuid);
+      let parsed;
+      if (header) {
+        const got = header.feed(chunk);
+        if (!got) return; // the rest of the header is still on its way
+        ({ buf: chunk, parsed } = got);
+      } else {
+        parsed = parseVlessHeader(chunk, opts.uuid);
+      }
       if (!parsed.ok) throw new Error(parsed.message);
 
       address = parsed.addressRemote;

@@ -143,10 +143,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
         return xhttpSession(request, (sock) => {
           if (kind === 'xv') {
             vlessOverSocket(sock, '', {
-              uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle,
+              uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, byteStream: true,
             });
           } else {
-            trojanOverSocket(sock, '', { password: cfg.trojanPassword, outbound, handle: admit.handle });
+            trojanOverSocket(sock, '', {
+              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true,
+            });
           }
         });
       } catch (e) {
