@@ -16,7 +16,7 @@ import type { Env } from '../env';
 import { KV_KEYS } from '../config/schema';
 import { getJSON, putJSON } from '../config/store';
 import { b64AnyDecode } from '../common/encoding';
-import { parseChainProxy } from './chain';
+import { parseChainProxy, parseProxyLink } from './chain';
 import type { Node } from '../model/node';
 
 const MAX_PER_SUB = 200;
@@ -33,19 +33,25 @@ export function emptyExternalStore(): ExternalStore {
   return { updatedAt: new Date(0).toISOString(), nodes: [], sources: [] };
 }
 
+/** A line worth parsing: a URI, or a bare host:port proxy (taken as SOCKS5). */
+function isLink(line: string): boolean {
+  if (line.includes('://')) return true;
+  try { return parseProxyLink(line) !== null; } catch { return false; }
+}
+
 /** A subscription body is either base64 (v2ray) or already a list of URI lines. */
 function toLines(body: string): string[] {
   const raw = body.trim();
   let text = raw;
-  if (!raw.includes('://')) {
+  if (!raw.split(/\r?\n/).some((l) => isLink(l.trim()))) {
     try {
       const decoded = TD.decode(b64AnyDecode(raw));
-      if (decoded.includes('://')) text = decoded;
+      if (decoded.split(/\r?\n/).some((l) => isLink(l.trim()))) text = decoded;
     } catch {
       // Not base64 — fall through and treat the body as plain text.
     }
   }
-  return text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.includes('://'));
+  return text.split(/\r?\n/).map((l) => l.trim()).filter(isLink);
 }
 
 /** Stable identity so the same node from two upstreams is not duplicated. */

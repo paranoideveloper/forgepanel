@@ -34,6 +34,7 @@ import { handleTelegram } from './telegram/bot';
 import { getJSON } from './config/store';
 import { KV_KEYS } from './config/schema';
 import { type CanonicalFeed, emptyFeed } from './edge/feed';
+import { exitLink } from './edge/chain';
 
 /**
  * The decoy for unmatched paths.
@@ -82,7 +83,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
     // Worker to dial itself, which only a relay can do.
     workerHosts: cfg.customDomain ? [url.hostname, cfg.customDomain] : [url.hostname],
     blockMailSubmission: cfg.blockMailSubmission,
+    exit: exitLink(cfg.exitMode, cfg.exit),
   };
+  if (cfg.exitMode !== 'off' && !outbound.exit) {
+    // Validation keeps this out of a saved config; one written straight to KV can still carry it.
+    console.error('[forgeedge] exitMode is on but exit is not a usable proxy link; dialling direct');
+  }
   const ingress = ingressCap(cfg.limits);
 
   // --- 1. data path -------------------------------------------------------

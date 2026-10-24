@@ -19,6 +19,7 @@ import { parseHostPort, toNAT64, isIPv4 } from '../common/net';
 import { resolveIPv4 } from '../dns/resolve';
 import { dialGuard } from './dialguard';
 import type { ProxyIPMode } from '../config/schema';
+import type { ProxyLink } from '../edge/chain';
 
 export interface OutboundOptions {
   proxyIPMode: ProxyIPMode;
@@ -29,6 +30,8 @@ export interface OutboundOptions {
   workerHosts?: string[];
   /** Refuse 465/587 too, not only 25 (see dialguard.ts). */
   blockMailSubmission?: boolean;
+  /** The operator's upstream proxy: every first dial goes through it (exit.ts). */
+  exit?: ProxyLink | null;
 }
 
 export interface RetryTarget { address: string; port: number }

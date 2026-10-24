@@ -13,7 +13,9 @@
 
 import { type EdgeConfig, INGRESS_BOUNDS } from './schema';
 import { isValidCleanEntry } from '../cleanip/list';
-import { parseChainProxy } from '../edge/chain';
+import { MASK, parseChainProxy, parseProxyLink, type ProxyLink } from '../edge/chain';
+import { dialGuard } from '../protocols/dialguard';
+import { classifyCF } from '../cleanip/cfcidr';
 import { safeError } from '../common/http';
 
 export function validateConfig(cfg: EdgeConfig): string[] {
@@ -66,9 +68,12 @@ export function validateConfig(cfg: EdgeConfig): string[] {
     }
   }
 
-  if (cfg.chainProxy) {
+  if (cfg.chainProxy?.includes(MASK)) {
+    errors.push('chainProxy: its credentials were hidden when it was shown; enter the whole link again to change it');
+  } else if (cfg.chainProxy) {
     try { parseChainProxy(cfg.chainProxy); } catch (e) { errors.push(`chainProxy: ${safeError(e)}`); }
   }
+  errors.push(...exitErrors(cfg));
 
   if (cfg.backend?.enabled) {
     const pool = (cfg.backend.urls ?? []).length ? cfg.backend.urls : (cfg.backend.url ? [cfg.backend.url] : []);
@@ -127,5 +132,36 @@ export function validateConfig(cfg: EdgeConfig): string[] {
     }
   }
 
+  return errors;
+}
+
+/** `exitMode` and `exit`: a parseable link of the right kind, one the Worker may and can dial. */
+function exitErrors(cfg: EdgeConfig): string[] {
+  const mode = cfg.exitMode ?? 'off';
+  const raw = (cfg.exit ?? '').trim();
+  if (!['off', 'socks5', 'http'].includes(mode)) return ['exitMode must be "off", "socks5" or "http"'];
+  if (!raw) return mode === 'off' ? [] : [`exitMode "${mode}" needs an exit`];
+  if (raw.includes(MASK)) return ['exit: its credentials were hidden when it was shown; enter the whole link again to change it'];
+
+  let link: ProxyLink | null;
+  try {
+    link = parseProxyLink(raw, mode === 'http' ? 'http' : 'socks5');
+  } catch (e) {
+    return [`exit: ${safeError(e)}`];
+  }
+  if (!link) return ['exit must be a socks5://, http://, https://, tg://socks or t.me/socks link, or host:port'];
+
+  const errors: string[] = [];
+  if (mode !== 'off' && link.kind !== mode) errors.push(`exit is a ${link.kind} proxy but exitMode is "${mode}"`);
+  if (link.kind === 'socks5') {
+    // RFC 1929: each is one length byte of UTF-8.
+    const enc = new TextEncoder();
+    if (link.password && !link.username) errors.push('exit: a SOCKS5 password needs a username');
+    if (enc.encode(link.username ?? '').length > 255) errors.push('exit: the SOCKS5 username is over 255 bytes');
+    if (enc.encode(link.password ?? '').length > 255) errors.push('exit: the SOCKS5 password is over 255 bytes');
+  }
+  const verdict = dialGuard(link.host, link.port, { blockMailSubmission: cfg.blockMailSubmission });
+  if (!verdict.ok) errors.push(`exit is refused by the dial guard: ${verdict.reason}`);
+  if (classifyCF(link.host)) errors.push('exit is on Cloudflare, which a Worker cannot connect to');
   return errors;
 }

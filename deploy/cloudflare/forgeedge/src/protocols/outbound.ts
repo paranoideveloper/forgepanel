@@ -17,12 +17,19 @@
  * refuses SMTP and non-public literals outright, and a destination known to be
  * on Cloudflare goes straight to the relay race, since the direct dial cannot
  * succeed.
+ *
+ * With an exit configured (exit.ts), the first dial goes through the operator's
+ * SOCKS5 or HTTP CONNECT proxy instead, for every destination: the exit is not
+ * on Cloudflare, so it can reach Cloudflare-hosted ones too. The exit address
+ * passes the same dial guard as the destination. A failed exit dial is a failed
+ * dial: the relay race below is the fallback.
  */
 
 import { connect } from 'cloudflare:sockets';
 import { safeCloseSocket, safeCloseWebSocket, sendRoom, WS_OPEN, concatBytes } from './ws';
 import { retryTarget, retryTargets, hasRelay, type OutboundOptions } from './retry';
 import { dialGuard } from './dialguard';
+import { dialExit } from './exit';
 import { classifyCF } from '../cleanip/cfcidr';
 import { dialHost } from '../common/net';
 
@@ -83,7 +90,14 @@ export async function handleTCPOutbound(
   }
 
   const connectAndWrite = async (addr: string, p: number): Promise<Socket> => {
-    const sock = connect({ hostname: dialHost(addr), port: p });
+    let sock: Socket;
+    if (opts.exit) {
+      const exitVerdict = dialGuard(opts.exit.host, opts.exit.port, opts);
+      if (!exitVerdict.ok) throw new Error(`exit refused: ${exitVerdict.reason}`);
+      sock = await dialExit(opts.exit, addr, p);
+    } else {
+      sock = connect({ hostname: dialHost(addr), port: p });
+    }
     // When the client disconnects, `sock.closed` rejects with "Network
     // connection lost". That is the normal end of a proxied connection, not an
     // error; swallow it so it does not surface as an unhandled exception in the
@@ -106,7 +120,7 @@ export async function handleTCPOutbound(
     // Set only once the socket works, so a failed dial never leaves a dead
     // socket where later client chunks would be written.
     remote.value = sock;
-    log(`connected to ${addr}:${p}`);
+    log(`connected to ${addr}:${p}${opts.exit ? ` via exit ${opts.exit.host}:${opts.exit.port}` : ''}`);
     return sock;
   };
 
@@ -182,7 +196,7 @@ export async function handleTCPOutbound(
   // wait and then flow to the winner.
   // No relay configured: dial direct anyway, so a wrong classification (a stale range list) is never worse than before.
   const cf = classifyCF(address, opts.workerHosts);
-  if (cf && hasRelay(opts)) {
+  if (cf && hasRelay(opts) && !opts.exit) {
     log(`destination is on cloudflare (${cf}); racing the relays`);
     await retry();
     return;

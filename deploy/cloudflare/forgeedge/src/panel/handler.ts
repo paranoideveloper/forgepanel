@@ -25,6 +25,7 @@ import type { WarpAccount } from '../warp/account';
 import { wireguardConf } from '../warp/config';
 import { checkForUpdate, status as deployStatus, type CfCredentials } from '../deploy/cloudflare';
 import { sanitizeFeed, type CanonicalFeed, emptyFeed } from '../edge/feed';
+import { maskProxyLink } from '../edge/chain';
 import { VERSION } from '../version';
 
 export interface PanelContext {
@@ -33,6 +34,30 @@ export interface PanelContext {
   secrets: EdgeSecrets;
   origin: string;
   host: string;
+}
+
+/** Proxy links whose credentials are hidden whenever the config is read back. */
+const MASKED_LINKS = ['chainProxy', 'exit'] as const;
+
+/** The config as it may be shown: the same, with proxy-link credentials masked. */
+export function redactConfig(cfg: EdgeConfig): EdgeConfig {
+  const out = { ...cfg };
+  for (const k of MASKED_LINKS) out[k] = maskProxyLink(cfg[k] ?? '');
+  return out;
+}
+
+/**
+ * Undo redactConfig for a link that comes back exactly as it was shown: it is
+ * the stored one, untouched. Every editor reads the whole config, changes one
+ * field and writes it all back (this panel, the bot, ForgePanel), so without
+ * this any save would replace a working credential with the mask. An edited
+ * link that still carries the mask is left for validation to refuse.
+ */
+export function restoreMasked(incoming: Record<string, unknown>, stored: EdgeConfig): void {
+  for (const k of MASKED_LINKS) {
+    const shown = maskProxyLink(stored[k] ?? '');
+    if (typeof incoming[k] === 'string' && incoming[k] !== '' && incoming[k] === shown) incoming[k] = stored[k];
+  }
 }
 
 function credentials(env: Env): CfCredentials | null {
@@ -153,16 +178,17 @@ export async function handlePanelAPI(
 
     case 'config': {
       if (request.method === 'GET') {
-        return respond(true, HttpStatus.OK, undefined, ctx.cfg);
+        return respond(true, HttpStatus.OK, undefined, redactConfig(ctx.cfg));
       }
       if (request.method === 'PUT') {
         const raw = await request.json().catch(() => null);
         if (!raw || typeof raw !== 'object') return respond(false, HttpStatus.BAD_REQUEST, 'Body must be a config object.');
+        restoreMasked(raw as Record<string, unknown>, ctx.cfg);
         const merged = migrateConfig(raw as Partial<EdgeConfig>);
         const errors = validateConfig(merged);
         if (errors.length) return respond(false, HttpStatus.BAD_REQUEST, errors.join('; '), { errors });
         await saveConfig(env, merged, 'panel');
-        return respond(true, HttpStatus.OK, 'Saved.', merged);
+        return respond(true, HttpStatus.OK, 'Saved.', redactConfig(merged));
       }
       return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'GET or PUT');
     }
