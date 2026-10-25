@@ -6,7 +6,7 @@
  * set. Cloudflare is anycast, so ANY address in its ranges routes to the same
  * edge that fronts the Worker — which means we can mint fresh literal IPs on
  * every refresh. A blocklist of yesterday's hostnames does nothing against a
- * literal picked at random from a /13 today. This is edgetunnel's "CF优选" trick.
+ * literal picked at random from a /13 today.
  */
 
 import { ipv4ToInt, ipv6ToGroups, mappedIPv4, cidr4, cidr6, inCidr4, inCidr6 } from '../common/net';

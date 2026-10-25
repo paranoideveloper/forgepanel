@@ -183,7 +183,7 @@ export async function handleSubscription(
   }
 
   // ?serverless=cf|google → a proxy-LESS Xray config that fragments the TLS
-  // ClientHello on a DIRECT connection (edgetunnel "workerless"): the last-ditch
+  // ClientHello on a DIRECT connection (a "workerless" config): the last-ditch
   // fallback for when every proxy IP is blocked but the destination is only
   // SNI-filtered, not null-routed. Xray-only; needs no node or token.
   if (url.searchParams.has('serverless')) {

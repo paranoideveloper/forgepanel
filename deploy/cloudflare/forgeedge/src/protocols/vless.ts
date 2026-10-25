@@ -153,10 +153,9 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
     // The client→remote direction ending is NOT a reason to tear down the
     // WebSocket: the remote→ws pump may still be flushing the response, and
     // force-closing the socket here truncates it (curl sees "empty reply",
-    // browsers see ERR_CONTENT_LENGTH_MISMATCH). This mirrors the proven
-    // edgetunnel flow, which lets the client close the WebSocket once it has
-    // read the response; the remote socket is reclaimed by the sink's close()
-    // or abort() handler, or the pump's own error path.
+    // browsers see ERR_CONTENT_LENGTH_MISMATCH). Instead the client closes the
+    // WebSocket once it has read the response; the remote socket is reclaimed
+    // by the sink's close() or abort() handler, or the pump's own error path.
     log('client->remote pipe ended', String(e));
   });
 

@@ -1,5 +1,5 @@
 /**
- * "Smart Fragment" — the edgetunnel/BPB sweep. The optimal TLS-fragment length
+ * "Smart Fragment" — a fragment-length sweep. The optimal TLS-fragment length
  * is ISP- and DPI-box-specific: a single `100-200` often loses where `20-40`
  * wins, and vice-versa. So we emit the SAME VLESS-over-WS proxy to the worker
  * many times, each with a different fragment length, in one leastPing group —
@@ -19,7 +19,7 @@ import type { Node } from '../model/node';
 
 const URLTEST_URL = 'https://www.gstatic.com/generate_204';
 
-/** BPB's length sweep: short→long plus a spread of mid ranges. */
+/** The length sweep: short→long plus a spread of mid ranges. */
 export const SMART_FRAGMENT_LENGTHS = [
   '1-5', '1-10', '10-20', '20-30', '30-40', '40-50', '50-60', '60-70', '70-80', '80-90',
   '90-100', '10-30', '20-40', '30-50', '40-60', '50-70', '60-80', '70-90', '80-100', '100-200',

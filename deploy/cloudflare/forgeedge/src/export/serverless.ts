@@ -1,5 +1,5 @@
 /**
- * "Serverless" / "workerless" configs — the edgetunnel/BPB trick for the worst
+ * "Serverless" / "workerless" configs — a last resort for the worst
  * case, when EVERY proxy IP is blocked. There is no proxy here at all: the whole
  * config is Xray `freedom` outbounds whose `finalmask` fragments the TLS
  * ClientHello (and adds UDP noise), so a DIRECT connection slips past an
@@ -7,7 +7,7 @@
  * directly-but-filtered (a great deal of CDN-hosted content in Iran), not when
  * the IP itself is null-routed — but it needs nothing from us to keep working.
  *
- * This is Xray-only: BPB ships no sing-box equivalent because `finalmask` is an
+ * This is Xray-only: there is no sing-box equivalent because `finalmask` is an
  * Xray feature and sing-box's `tls.record_fragment` only fragments a tunnel's
  * own TLS, not a direct connection's. The config reuses the exact skeleton of
  * the normal Xray subscription (proven core-valid by the golden/AcceptedByCore
@@ -22,7 +22,7 @@ import { toRange, buildUDPNoises } from './fragment';
 
 const URLTEST_URL = 'https://www.gstatic.com/generate_204';
 
-/** The two upstreams edgetunnel/BPB point serverless at, by resolver IP. */
+/** The two upstreams a serverless config points at, by resolver IP. */
 export interface ServerlessVariant {
   id: string;
   remark: string;
