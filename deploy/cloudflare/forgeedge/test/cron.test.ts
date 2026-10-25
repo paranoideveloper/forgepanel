@@ -52,7 +52,10 @@ describe('the hourly trigger', () => {
     expect(fetches).toEqual([]);
     await tick(kv, at(6));
     expect(kv.ops.list).toBe(0);
-    expect([...kv.puts.keys()].sort()).toEqual([KV_KEYS.cleanIPs, KV_KEYS.updateCheck].sort());
+    // Exactly the 6-hourly tasks' writes: clean IPs, the update check and the
+    // outbound health map, once each.
+    expect([...kv.puts.keys()].sort()).toEqual([KV_KEYS.cleanIPs, KV_KEYS.updateCheck, KV_KEYS.health].sort());
+    expect(kv.ops.put).toBe(3);
   });
 
   test('a Worker still on the old 6-hourly trigger folds on each of its ticks', async () => {

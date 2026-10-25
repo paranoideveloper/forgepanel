@@ -140,6 +140,7 @@ function toolsPane() {
       '<button class="btn ghost" id="doRefreshClean2">تازه‌سازی آی‌پی تمیز</button>' +
       '<button class="btn ghost" id="doRefreshExt">تازه‌سازی ساب خارجی</button>' +
       '<button class="btn ghost" id="doScan">اسکن اندپوینت WARP</button>' +
+      '<button class="btn ghost" id="doOutbound">تست خروجی</button>' +
       '<button class="btn ghost" id="checkUpdate">بررسی به‌روزرسانی</button></div>' +
     '<pre id="toolOut" hidden></pre>' +
     '<h2 style="margin-top:1.4rem">حساب‌های WARP</h2>' +
@@ -403,6 +404,7 @@ function wirePane() {
   tool('doProbe', () => api('/clean-ip/probe?target=' + encodeURIComponent($('probe').value)), 'تست شد');
   tool('doRefreshExt', () => api('/external/refresh', { method: 'POST' }), 'ساب خارجی تازه شد');
   tool('doScan', () => api('/warp/scan'), 'اسکن شد');
+  tool('doOutbound', () => api('/outbound/probe', { method: 'POST' }), 'مسیر خروجی تست شد');
   tool('checkUpdate', () => api('/update-check').then((u) => { renderUpdateBadge(u); return u; }), 'بررسی شد');
   wireAccountPane();
   wireBackupPane();

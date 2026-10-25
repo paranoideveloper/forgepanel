@@ -24,6 +24,7 @@ import { refreshCleanIPs } from './cleanip/list';
 import { refreshExternalSubs } from './edge/external';
 import { checkForUpdate } from './deploy/cloudflare';
 import { pullFeed } from './panel/handler';
+import { runHealthCron } from './protocols/probe_outbound';
 import { putJSON } from './config/store';
 import { KV_KEYS } from './config/schema';
 import { VERSION } from './version';
@@ -101,6 +102,8 @@ export default {
         const result = await pullFeed(env, cfg);
         console.log(`[forgeedge] feed pull: ${result.detail}`);
       });
+
+      await task('health', () => runHealthCron(env, cfg));
 
       await task('update', async () => {
         if (!cfg.autoUpdateCheck) return;

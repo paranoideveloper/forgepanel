@@ -19,6 +19,7 @@ import { parseHostPort, toNAT64, isIPv4 } from '../common/net';
 import { resolveIPv4 } from '../dns/resolve';
 import { dialGuard } from './dialguard';
 import type { ProxyIPMode } from '../config/schema';
+import type { ProxyLink } from '../edge/chain';
 
 export interface OutboundOptions {
   proxyIPMode: ProxyIPMode;
@@ -29,6 +30,64 @@ export interface OutboundOptions {
   workerHosts?: string[];
   /** Refuse 465/587 too, not only 25 (see dialguard.ts). */
   blockMailSubmission?: boolean;
+  /** The operator's upstream proxy: every first dial goes through it (exit.ts). */
+  exit?: ProxyLink | null;
+  /** With an exit: never fall back to the relay race when it fails (outbound.ts). */
+  exitStrict?: boolean;
+  /**
+   * The outbound health map (probe_outbound.ts), fetched only when it is needed.
+   * Relays and prefixes known dead are left out of the race; see byHealth.
+   */
+  health?: () => Promise<OutboundHealth | null>;
+}
+
+/** How long a failed probe keeps a relay, prefix or exit out of the race. */
+export const HEALTH_PENALTY_MS = 60 * 60_000;
+
+export interface HealthEntry {
+  ok: boolean;
+  latencyMs: number | null;
+  /** Epoch ms of the probe. */
+  at: number;
+  detail: string;
+}
+
+export interface OutboundHealth {
+  updatedAt: string;
+  /** Keyed by healthKey(): `relay:host:port`, `nat64:[prefix]` or `exit:host:port`. */
+  entries: Record<string, HealthEntry>;
+}
+
+export const healthKey = {
+  relay: (raw: string) => `relay:${raw.trim()}`,
+  nat64: (prefix: string) => `nat64:${prefix.trim()}`,
+  exit: (link: ProxyLink) => `exit:${link.host}:${link.port}`,
+};
+
+/** Known dead, recently enough to act on. */
+export function isDead(health: OutboundHealth | null | undefined, key: string, now: number): boolean {
+  const e = health?.entries?.[key];
+  return !!e && !e.ok && now - e.at < HEALTH_PENALTY_MS;
+}
+
+/** Measured latency for a live target, or Infinity when unknown or dead. */
+export function latencyOf(health: OutboundHealth | null | undefined, key: string): number {
+  const e = health?.entries?.[key];
+  return e?.ok && e.latencyMs !== null ? e.latencyMs : Infinity;
+}
+
+/**
+ * `items` in race order: known alive first, fastest first, then unknown. Known
+ * dead are dropped, unless that would leave nothing: health is one colo's view
+ * and may be stale, and an empty race is a certain failure.
+ */
+export function byHealth<T>(items: T[], key: (t: T) => string, health: OutboundHealth | null, now: number): T[] {
+  if (!health) return items;
+  const live = items.filter((t) => !isDead(health, key(t), now));
+  return (live.length ? live : items)
+    .map((t, i) => ({ t, i, l: latencyOf(health, key(t)) }))
+    .sort((a, b) => (a.l === b.l ? a.i - b.i : a.l - b.l))
+    .map((x) => x.t);
 }
 
 export interface RetryTarget { address: string; port: number }
@@ -65,18 +124,22 @@ export async function retryTargets(
   port: number,
   opts: OutboundOptions,
 ): Promise<RetryTarget[]> {
+  const health = opts.health && hasRelay(opts) ? await opts.health().catch(() => null) : null;
+  const now = Date.now();
+
   if (opts.proxyIPMode === 'proxyip') {
-    const out: RetryTarget[] = [];
+    const out: { raw: string; t: RetryTarget }[] = [];
     for (const raw of opts.proxyIPs) {
       const { host, port: p } = parseHostPort(raw, true);
       const t = { address: host || address, port: p || port };
-      if (dialGuard(t.address, t.port, opts).ok) out.push(t);
+      if (dialGuard(t.address, t.port, opts).ok) out.push({ raw, t });
     }
-    return out.slice(0, MAX_RETRY_CANDIDATES);
+    return byHealth(out, (c) => healthKey.relay(c.raw), health, now).map((c) => c.t).slice(0, MAX_RETRY_CANDIDATES);
   }
 
   if (opts.proxyIPMode === 'nat64') {
     if (opts.nat64Prefixes.length === 0) return [];
+    const prefixes = byHealth(opts.nat64Prefixes, healthKey.nat64, health, now);
     const v4s = (isIPv4(address) ? [address] : await resolveIPv4(address, opts.dohUpstream))
       .filter((ip) => dialGuard(ip, port, opts).ok);
     if (v4s.length === 0) return [];
@@ -84,7 +147,7 @@ export async function retryTargets(
     // Prefix-major: try the primary IP through every gateway before moving to a
     // secondary IP, so the fastest live gateway is reached with minimal walking.
     for (const v4 of v4s) {
-      for (const prefix of opts.nat64Prefixes) {
+      for (const prefix of prefixes) {
         const mapped = toNAT64(v4, prefix);
         if (mapped) out.push({ address: mapped, port });
       }

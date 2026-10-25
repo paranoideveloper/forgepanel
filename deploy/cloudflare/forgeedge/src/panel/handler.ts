@@ -31,6 +31,9 @@ import {
   checkForUpdate, cachedUpdateView, status as deployStatus, type CfCredentials, type UpdateInfo,
 } from '../deploy/cloudflare';
 import { sanitizeFeed, type CanonicalFeed, emptyFeed } from '../edge/feed';
+import { maskProxyLink } from '../edge/chain';
+import { healthSummary, outboundCandidates, probeOutbounds, saveHealth } from '../protocols/probe_outbound';
+import type { OutboundHealth } from '../protocols/retry';
 import { VERSION } from '../version';
 
 export interface PanelContext {
@@ -39,6 +42,30 @@ export interface PanelContext {
   secrets: EdgeSecrets;
   origin: string;
   host: string;
+}
+
+/** Proxy links whose credentials are hidden whenever the config is read back. */
+const MASKED_LINKS = ['chainProxy', 'exit'] as const;
+
+/** The config as it may be shown: the same, with proxy-link credentials masked. */
+export function redactConfig(cfg: EdgeConfig): EdgeConfig {
+  const out = { ...cfg };
+  for (const k of MASKED_LINKS) out[k] = maskProxyLink(cfg[k] ?? '');
+  return out;
+}
+
+/**
+ * Undo redactConfig for a link that comes back exactly as it was shown: it is
+ * the stored one, untouched. Every editor reads the whole config, changes one
+ * field and writes it all back (this panel, the bot, ForgePanel), so without
+ * this any save would replace a working credential with the mask. An edited
+ * link that still carries the mask is left for validation to refuse.
+ */
+export function restoreMasked(incoming: Record<string, unknown>, stored: EdgeConfig): void {
+  for (const k of MASKED_LINKS) {
+    const shown = maskProxyLink(stored[k] ?? '');
+    if (typeof incoming[k] === 'string' && incoming[k] !== '' && incoming[k] === shown) incoming[k] = stored[k];
+  }
 }
 
 function credentials(env: Env): CfCredentials | null {
@@ -109,6 +136,7 @@ export async function handlePanelAPI(
         feedPushToken: secrets.feedPushToken,
         securePathRotatedAt: secrets.rotatedAt,
         backendMode: ctx.cfg.backend.enabled ? ctx.cfg.backend.url : 'off',
+        outboundHealth: healthSummary(await getJSON<OutboundHealth>(env, KV_KEYS.health)),
         users: feed.users.length || dir.count,
         accounts: {
           source: dir.source, users: dir.count, dormant: dir.dormant,
@@ -129,11 +157,12 @@ export async function handlePanelAPI(
 
     case 'config': {
       if (request.method === 'GET') {
-        return respond(true, HttpStatus.OK, undefined, ctx.cfg);
+        return respond(true, HttpStatus.OK, undefined, redactConfig(ctx.cfg));
       }
       if (request.method === 'PUT') {
         const raw = await request.json().catch(() => null);
         if (!raw || typeof raw !== 'object') return respond(false, HttpStatus.BAD_REQUEST, 'Body must be a config object.');
+        restoreMasked(raw as Record<string, unknown>, ctx.cfg);
         const merged = migrateConfig(raw as Partial<EdgeConfig>);
         // usersRev is server-managed: a stale draft or the bot's
         // read-modify-write must never move it back.
@@ -142,7 +171,7 @@ export async function handlePanelAPI(
         const errors = validateConfig(merged);
         if (errors.length) return respond(false, HttpStatus.BAD_REQUEST, errors.join('; '), { errors });
         await saveConfig(env, merged, 'panel');
-        return respond(true, HttpStatus.OK, 'Saved.', merged);
+        return respond(true, HttpStatus.OK, 'Saved.', redactConfig(merged));
       }
       return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'GET or PUT');
     }
@@ -152,6 +181,21 @@ export async function handlePanelAPI(
 
     case 'backup/restore':
       return handleBackupRestore(request, ctx, caller);
+
+    case 'outbound/probe': {
+      // Behind the same session-or-token gate as every route here: it opens
+      // sockets from this Worker, which is not something to hand to anyone.
+      if (request.method !== 'GET' && request.method !== 'POST') {
+        return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'GET or POST');
+      }
+      const candidates = await outboundCandidates(ctx.cfg);
+      if (!candidates.length) {
+        return respond(true, HttpStatus.OK, 'No relays, NAT64 prefixes or exit are configured.', { results: [] });
+      }
+      const results = await probeOutbounds(candidates);
+      const health = await saveHealth(env, results);
+      return respond(true, HttpStatus.OK, undefined, { updatedAt: health.updatedAt, results });
+    }
 
     case 'rotate-path': {
       if (request.method !== 'POST') return respond(false, HttpStatus.METHOD_NOT_ALLOWED, 'POST only');

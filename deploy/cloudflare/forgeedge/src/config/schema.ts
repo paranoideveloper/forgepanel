@@ -26,9 +26,12 @@ export const KV_KEYS = {
   usage: 'forgeedge:usage',
   /** Per-isolate usage parts, `<prefix><YYYYMMDD>:<isolate>` (accounts/usage.ts). */
   acctPrefix: 'forgeedge:acct:',
+  /** Outbound health map (protocols/probe_outbound.ts), written by the cron. */
+  health: 'forgeedge:health',
 } as const;
 
 export type ProxyIPMode = 'off' | 'proxyip' | 'nat64';
+export type ExitMode = 'off' | 'socks5' | 'http';
 export type FragmentPacket = 'tlshello' | '1-1' | '1-2' | '1-3' | '1-5';
 export type LogLevel = 'none' | 'warning' | 'error' | 'info' | 'debug';
 
@@ -207,6 +210,30 @@ export interface EdgeConfig {
   limits: LimitsConfig;
   /** Chain proxy URI (vless/trojan/ss/socks/http) that fixes the exit IP. */
   chainProxy: string;
+  /**
+   * Dial every stream through the operator's own SOCKS5 or HTTP CONNECT proxy
+   * (`exit`), so destinations see that host's IP rather than Cloudflare's.
+   * 'off' dials direct. If the exit cannot be reached, the proxyIP/NAT64 retry
+   * above still runs, unless `exitStrict`. See protocols/exit.ts.
+   */
+  exitMode: ExitMode;
+  /**
+   * The exit: socks5://, http://, https:// (TLS to the proxy), tg://socks?…,
+   * t.me/socks?…, or a bare host:port of the `exitMode` kind. Its credentials
+   * are masked when the config is read back (panel/handler.ts).
+   */
+  exit: string;
+  /**
+   * The exit or nothing: when it fails (or is marked dead), the connection is
+   * closed instead of leaving through the proxyIP/NAT64 race, so destinations
+   * only ever see the exit's IP. Off keeps users connected another way.
+   */
+  exitStrict: boolean;
+  /**
+   * Probe every relay, NAT64 prefix and the exit on the cron and keep the
+   * result (one KV write a run), so the retry race skips the dead ones.
+   */
+  outboundHealthCron: boolean;
 
   // --- obfuscation emitted into client configs ----------------------------
   fragment: FragmentConfig;
@@ -444,6 +471,10 @@ export function defaultConfig(): EdgeConfig {
     },
     limits: { ...DEFAULT_LIMITS },
     chainProxy: '',
+    exitMode: 'off',
+    exit: '',
+    exitStrict: false,
+    outboundHealthCron: true,
 
     fragment: { ...DEFAULT_FRAGMENT },
     udpNoises: [{ type: 'rand', packet: '50-100', delay: '1-5', count: 5 }],

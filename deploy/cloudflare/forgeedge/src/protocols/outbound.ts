@@ -17,12 +17,19 @@
  * refuses SMTP and non-public literals outright, and a destination known to be
  * on Cloudflare goes straight to the relay race, since the direct dial cannot
  * succeed.
+ *
+ * With an exit configured (exit.ts), the first dial goes through the operator's
+ * SOCKS5 or HTTP CONNECT proxy instead, for every destination: the exit is not
+ * on Cloudflare, so it can reach Cloudflare-hosted ones too. The exit address
+ * passes the same dial guard as the destination. A failed exit dial is a failed
+ * dial: the relay race below is the fallback.
  */
 
 import { connect } from 'cloudflare:sockets';
 import { safeCloseSocket, safeCloseWebSocket, sendRoom, WS_OPEN, concatBytes } from './ws';
-import { retryTarget, retryTargets, hasRelay, type OutboundOptions } from './retry';
+import { retryTarget, retryTargets, hasRelay, healthKey, isDead, type OutboundOptions } from './retry';
 import { dialGuard } from './dialguard';
+import { dialExit } from './exit';
 import { classifyCF } from '../cleanip/cfcidr';
 import { dialHost } from '../common/net';
 
@@ -83,7 +90,21 @@ export async function handleTCPOutbound(
   }
 
   const connectAndWrite = async (addr: string, p: number): Promise<Socket> => {
-    const sock = connect({ hostname: dialHost(addr), port: p });
+    let sock: Socket;
+    if (opts.exit) {
+      const exitVerdict = dialGuard(opts.exit.host, opts.exit.port, opts);
+      if (!exitVerdict.ok) throw new Error(`exit refused: ${exitVerdict.reason}`);
+      // A dead exit costs every stream a failed dial, up to its handshake
+      // deadline. Skip it, but only when the relay race can carry the stream:
+      // with no relay, stale health would turn a working exit into a refusal.
+      if (hasRelay(opts) && opts.health && !opts.exitStrict) {
+        const health = await opts.health().catch(() => null);
+        if (isDead(health, healthKey.exit(opts.exit), Date.now())) throw new Error('exit is marked dead by the health check');
+      }
+      sock = await dialExit(opts.exit, addr, p);
+    } else {
+      sock = connect({ hostname: dialHost(addr), port: p });
+    }
     // When the client disconnects, `sock.closed` rejects with "Network
     // connection lost". That is the normal end of a proxied connection, not an
     // error; swallow it so it does not surface as an unhandled exception in the
@@ -106,7 +127,7 @@ export async function handleTCPOutbound(
     // Set only once the socket works, so a failed dial never leaves a dead
     // socket where later client chunks would be written.
     remote.value = sock;
-    log(`connected to ${addr}:${p}`);
+    log(`connected to ${addr}:${p}${opts.exit ? ` via exit ${opts.exit.host}:${opts.exit.port}` : ''}`);
     return sock;
   };
 
@@ -124,6 +145,7 @@ export async function handleTCPOutbound(
       closeClient(ws, 1011, 'destination unreachable');
       return;
     }
+    log(`racing ${targets.map((t) => `${t.address}:${t.port}`).join(', ')}`);
     // Happy-eyeballs RACE: fire every candidate at once and keep the first that
     // actually returns bytes; abandon the rest. Public NAT64 gateways vary in
     // health BY DESTINATION (a gateway that answers instantly for one CF IP can
@@ -177,12 +199,24 @@ export async function handleTCPOutbound(
     void pumpReaderToWebSocket(winner.reader, winner.sock, ws, log).finally(() => safeCloseWebSocket(ws));
   };
 
+  // exitStrict: the exit or nothing. Every failure that would fall back to the
+  // relay race (a failed dial, a refused handshake, an exit that closed having
+  // said nothing) closes the client the way a deploy with no relay does, so
+  // the destination never sees any IP but the exit's.
+  const fallback = opts.exit && opts.exitStrict
+    ? async (): Promise<void> => {
+      if (ws.readyState !== WS_OPEN) { safeCloseWebSocket(ws); return; }
+      log('the exit failed and exitStrict is on; closing');
+      closeClient(ws, 1011, 'destination unreachable');
+    }
+    : retry;
+
   // A destination that cannot work direct skips the doomed dial. Awaited, like
   // the dial below: this runs inside the client's first write, so later chunks
   // wait and then flow to the winner.
   // No relay configured: dial direct anyway, so a wrong classification (a stale range list) is never worse than before.
   const cf = classifyCF(address, opts.workerHosts);
-  if (cf && hasRelay(opts)) {
+  if (cf && hasRelay(opts) && !opts.exit) {
     log(`destination is on cloudflare (${cf}); racing the relays`);
     await retry();
     return;
@@ -198,13 +232,13 @@ export async function handleTCPOutbound(
     // sees "unexpected eof". Run it in the background; the open WebSocket keeps
     // the isolate alive. remote.value is already set, so later chunks flow
     // straight to the socket.
-    void pumpToWebSocket(sock, ws, responseHeader, retry, log)
+    void pumpToWebSocket(sock, ws, responseHeader, fallback, log)
       .catch((e) => log('relay error', String(e)));
   } catch (e) {
     // The same signal as a socket that answered nothing, caught earlier: the
     // client WebSocket is still open and no later chunk has gone anywhere.
     log('connection failed', String(e));
-    await retry();
+    await fallback();
   }
 }
 

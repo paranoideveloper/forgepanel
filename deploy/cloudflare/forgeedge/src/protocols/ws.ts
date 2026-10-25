@@ -88,7 +88,7 @@ export function readableFromWebSocket(
 
 /**
  * Write client chunks to whichever socket `remote` holds, through one writer
- * per socket instead of one per chunk (G13: ~20% more upload per CPU second on
+ * per socket instead of one per chunk (G13: 11-16% less CPU per GB uploaded on
  * workerd). A retry can replace the socket after a no-data exit, and the writer
  * follows it. Each write is awaited before the next, as before, so order holds.
  */

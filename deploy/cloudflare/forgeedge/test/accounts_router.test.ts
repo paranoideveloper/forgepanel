@@ -14,6 +14,7 @@ import { emptyUsageDoc } from '../src/accounts/fold';
 import { dayKey } from '../src/accounts/policy';
 import { resetLimiter } from '../src/protocols/limits';
 import { bridge } from '../src/protocols/xhttp';
+import { sha224Hex } from '../src/common/sha';
 import { KILL_POLL_MS, setKillPollMs } from '../src/accounts/session';
 import type { LocalUser } from '../src/accounts/types';
 
@@ -175,6 +176,21 @@ describe('metering', () => {
     const r = await upgrade(kv, `/vl/${ana.pt}`, udp.buffer);
     await until(() => r.s!.sent.length > 0);
     expect(registry().totals(ana.id)).toEqual({ up: udp.byteLength, down: 2 + 2 + 5, conns: 1 });
+  });
+
+  test('Trojan UDP DNS counts the query up and the framed answer down', async () => {
+    const kv = users();
+    globalThis.fetch = (async () => new Response(new Uint8Array([9, 9, 9, 9, 9]))) as unknown as typeof fetch;
+    const addr = [1, 8, 8, 8, 8];
+    const query = [1, 2, 3];
+    const msg = new Uint8Array([
+      ...enc(sha224Hex(ana.tpw)), 0x0d, 0x0a, 3, ...addr, 0, 53, 0x0d, 0x0a,
+      ...addr, 0, 53, 0, query.length, 0x0d, 0x0a, ...query,
+    ]);
+    const r = await upgrade(kv, `/tr/${ana.pt}`, msg.buffer);
+    await until(() => r.s!.sent.length > 0);
+    // The answer frame: address, port, length, CRLF, then the 5 answer bytes.
+    expect(registry().totals(ana.id)).toEqual({ up: msg.byteLength, down: addr.length + 2 + 2 + 2 + 5, conns: 1 });
   });
 
   test('a Worker that never had users meters and writes nothing', async () => {

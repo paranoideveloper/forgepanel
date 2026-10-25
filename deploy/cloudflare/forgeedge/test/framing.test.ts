@@ -214,11 +214,17 @@ describe('Trojan header', () => {
     expect(r.message).toContain('CR LF');
   });
 
-  test('rejects UDP ASSOCIATE — a Worker has no UDP socket to serve it with', () => {
-    const r = parseTrojanHeader(trojanRequest({ password: 'pw', cmd: 3 }), 'pw');
-    expect(r.ok).toBe(false);
-    if (r.ok) return;
-    expect(r.message).toContain('only TCP');
+  test('accepts UDP ASSOCIATE to port 53 only: DNS is the one UDP a Worker can answer (by DoH)', () => {
+    const dns = parseTrojanHeader(trojanRequest({ password: 'pw', cmd: 3, port: 53 }), 'pw');
+    expect(dns.ok && dns.command).toBe(3);
+    const other = parseTrojanHeader(trojanRequest({ password: 'pw', cmd: 3, port: 443 }), 'pw');
+    expect(other.ok).toBe(false);
+    if (!other.ok) expect(other.message).toContain('only proxied for DNS');
+    for (const cmd of [0, 2, 4]) {
+      const r = parseTrojanHeader(trojanRequest({ password: 'pw', cmd, port: 53 }), 'pw');
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.message).toContain('unsupported command');
+    }
   });
 
   test('rejects a short buffer', () => {

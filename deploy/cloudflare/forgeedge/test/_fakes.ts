@@ -18,6 +18,8 @@ export interface Behaviour {
   /** Writes that complete before the rest stall until the socket is closed: a slow remote. */
   writesBeforeStall?: number;
   reply?: Step[];
+  /** Hand out this socket instead of a scripted one; gets the connect() options. */
+  serve?: (options: unknown) => unknown;
 }
 
 export const enc = (s: string) => new TextEncoder().encode(s);
@@ -86,11 +88,12 @@ export function script(map: Record<string, Behaviour>): void {
   net.reads = new Map();
   net.writers = new Map();
   net.closed = [];
-  (globalThis as { __testConnect?: unknown }).__testConnect = (addr: { hostname: string; port: number }) => {
+  (globalThis as { __testConnect?: unknown }).__testConnect = (addr: { hostname: string; port: number }, options: unknown) => {
     const key = `${addr.hostname}:${addr.port}`;
     net.dials.push(key);
     const b = map[key] ?? { connect: 'throw' };
     if (b.connect === 'throw') throw new Error(`connect refused: ${key}`);
+    if (b.serve) return b.serve(options);
     return fakeSocket(key, b);
   };
 }

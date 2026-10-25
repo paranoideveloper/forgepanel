@@ -40,6 +40,8 @@ import { type CanonicalFeed, emptyFeed } from './edge/feed';
 import { directoryFor } from './accounts/directory';
 import { accountsFor, backendGate } from './accounts/session';
 import { statusForToken } from './accounts/status';
+import { exitLink } from './edge/chain';
+import { loadHealth } from './protocols/probe_outbound';
 
 /**
  * The decoy for unmatched paths.
@@ -92,7 +94,15 @@ export async function route(request: Request, env: Env, ctx?: ExecutionContext):
     // Worker to dial itself, which only a relay can do.
     workerHosts: cfg.customDomain ? [url.hostname, cfg.customDomain] : [url.hostname],
     blockMailSubmission: cfg.blockMailSubmission,
+    exit: exitLink(cfg.exitMode, cfg.exit),
+    exitStrict: cfg.exitStrict === true,
+    // Read only when a retry or an exit dial needs it, and cached per isolate (probe_outbound.ts).
+    health: () => loadHealth(env),
   };
+  if (cfg.exitMode !== 'off' && !outbound.exit) {
+    // Validation keeps this out of a saved config; one written straight to KV can still carry it.
+    console.error('[forgeedge] exitMode is on but exit is not a usable proxy link; dialling direct');
+  }
   const ingress = ingressCap(cfg.limits);
 
   // --- 1. data path -------------------------------------------------------
@@ -137,7 +147,9 @@ export async function route(request: Request, env: Env, ctx?: ExecutionContext):
           uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, ingress, accounts,
         });
       }
-      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle, ingress, accounts });
+      return trojanOverWS(request, {
+        password: cfg.trojanPassword, outbound, handle: admit.handle, ingress, dohUpstream: cfg.dohUpstream, accounts,
+      });
     } catch (e) {
       // worker.ts turns any throw out of here into a bare 400, so without this
       // the slot leaks silently and the limiter becomes the outage.
@@ -174,7 +186,8 @@ export async function route(request: Request, env: Env, ctx?: ExecutionContext):
             });
           } else {
             trojanOverSocket(sock, '', {
-              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true, ingress, accounts,
+              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true, ingress,
+              dohUpstream: cfg.dohUpstream, accounts,
             });
           }
         });

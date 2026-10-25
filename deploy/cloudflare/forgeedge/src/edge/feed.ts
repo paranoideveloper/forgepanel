@@ -12,6 +12,7 @@
  */
 
 import type { Node } from '../model/node';
+import { parseProxyLink } from './chain';
 
 export interface FeedUser {
   /** Stable user id from the panel DB. */
@@ -44,6 +45,12 @@ export interface FeedUser {
   /** Optional per-user caps the edge enforces when present. */
   max_devices?: number;
   request_limit?: number;
+  /**
+   * An exit to pin this user to (a country exit, say), in any form the global
+   * `exit` takes. Carried and checked now; the data path reads it once it knows
+   * which user a connection belongs to, and until then only `exit` applies.
+   */
+  exit?: string;
   /** This user's VPS inbounds, already redacted of server-only secrets. */
   nodes: Node[];
 }
@@ -100,6 +107,11 @@ export function sanitizeFeed(raw: unknown): { feed: CanonicalFeed; warnings: str
       continue;
     }
     const nodes = Array.isArray(user.nodes) ? user.nodes.filter((n) => isNodeish(n)) : [];
+    let exit: string | undefined;
+    if (typeof user.exit === 'string' && user.exit.trim()) {
+      if (validExit(user.exit)) exit = user.exit.trim();
+      else warnings.push(`user ${String(user.id ?? '?')}: dropped an exit that is not a proxy link`);
+    }
     feed.users.push({
       id: String(user.id ?? user.sub_token),
       sub_token: user.sub_token,
@@ -110,6 +122,7 @@ export function sanitizeFeed(raw: unknown): { feed: CanonicalFeed; warnings: str
       data_limit: typeof user.data_limit === 'number' ? user.data_limit : 0,
       vless_uuid: typeof user.vless_uuid === 'string' ? user.vless_uuid : undefined,
       trojan_password: typeof user.trojan_password === 'string' ? user.trojan_password : undefined,
+      exit,
       nodes,
       ...accountFields(user),
     });
@@ -131,6 +144,10 @@ function accountFields(u: Partial<FeedUser>): Partial<FeedUser> {
   if (isCount(u.max_devices)) out.max_devices = u.max_devices;
   if (isCount(u.request_limit)) out.request_limit = u.request_limit;
   return out;
+}
+
+function validExit(raw: string): boolean {
+  try { return parseProxyLink(raw) !== null; } catch { return false; }
 }
 
 export function isNodeish(n: unknown): n is Node {
