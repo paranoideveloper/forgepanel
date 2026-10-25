@@ -44,6 +44,19 @@ export function backendTarget(backendURL: string, incoming: URL): string | null 
   return u.toString();
 }
 
+/**
+ * Byte counts for a relayed session whose end the Worker can see: the JS relay
+ * for users with a cap (accounts/session.ts backendGate).
+ */
+export interface RelayMeter {
+  up(n: number): void;
+  down(n: number): void;
+  /** The relay ended, or never started; called at most once by the relay. */
+  done(): void;
+  /** How to end the relay if the user is cut off. */
+  onKill(close: () => void): void;
+}
+
 export interface BackendResult {
   response: Response;
   /** False when the backend refused and the caller should fall back to edge termination. */
@@ -127,6 +140,7 @@ export function safeCloseReason(reason: string): string {
 export async function forwardToBackend(
   request: Request,
   cfg: BackendConfig,
+  meter?: RelayMeter,
 ): Promise<BackendResult> {
   const pool = poolOf(cfg);
   const incoming = new URL(request.url);
@@ -178,9 +192,10 @@ export async function forwardToBackend(
 
     // Native: hand the un-accepted upstream socket straight back. workerd then
     // splices client and backend itself — no JavaScript per frame, real flow
-    // control, and close codes propagated by the runtime.
-    if (cfg.nativeRelay) return { response: upstream, ok: true };
-    return { response: jsRelay(upstreamWS), ok: true };
+    // control, and close codes propagated by the runtime. A metered session
+    // takes the JS relay instead: only it sees the bytes.
+    if (cfg.nativeRelay && !meter) return { response: upstream, ok: true };
+    return { response: jsRelay(upstreamWS, meter), ok: true };
   }
 
   return {
@@ -195,32 +210,55 @@ function rankOrdered(urls: string[], now: number): string[] {
   return [...healthy, ...urls.filter((u) => !healthy.includes(u))];
 }
 
-/** The original JS pump, kept behind nativeRelay=false as an escape hatch. */
-function jsRelay(upstreamWS: WebSocket): Response {
+/** The JS pump: behind nativeRelay=false as an escape hatch, and for metered sessions. */
+function jsRelay(upstreamWS: WebSocket, meter?: RelayMeter): Response {
   const pair = new WebSocketPair();
   const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
   server.accept();
   server.binaryType = 'arraybuffer';
   upstreamWS.accept();
   upstreamWS.binaryType = 'arraybuffer';
+  relayPair(server, upstreamWS, meter);
+  return new Response(null, { status: 101, webSocket: client });
+}
 
-  const relay = (from: WebSocket, to: WebSocket) => {
+function messageBytes(data: unknown): number {
+  if (data instanceof ArrayBuffer) return data.byteLength;
+  if (ArrayBuffer.isView(data)) return data.byteLength;
+  return typeof data === 'string' ? data.length : 0;
+}
+
+/** Splice two accepted sockets; with a meter, count each direction and report the end once. */
+export function relayPair(client: WebSocket, upstream: WebSocket, meter?: RelayMeter): void {
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    meter?.done();
+  };
+  const relay = (from: WebSocket, to: WebSocket, count?: (n: number) => void) => {
     from.addEventListener('message', (ev: MessageEvent) => {
+      count?.(messageBytes(ev.data));
       try { to.send(ev.data as ArrayBuffer | string); } catch { /* peer gone */ }
     });
     from.addEventListener('close', (ev: CloseEvent) => {
+      end();
       // A vanished peer reports 1006, which workerd refuses to send — the throw
       // used to be swallowed and the other leg was never closed.
       try { to.close(safeCloseCode(ev.code), safeCloseReason(ev.reason ?? '')); } catch { /* already closed */ }
     });
     from.addEventListener('error', () => {
+      end();
       try { to.close(1011, 'relay error'); } catch { /* already closed */ }
     });
   };
 
-  relay(server, upstreamWS);
-  relay(upstreamWS, server);
-  return new Response(null, { status: 101, webSocket: client });
+  relay(client, upstream, meter && ((n) => meter.up(n)));
+  relay(upstream, client, meter && ((n) => meter.down(n)));
+  meter?.onKill(() => {
+    try { client.close(1000, ''); } catch { /* already closed */ }
+    try { upstream.close(1000, ''); } catch { /* already closed */ }
+  });
 }
 
 /**

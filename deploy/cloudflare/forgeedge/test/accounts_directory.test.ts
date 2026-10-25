@@ -162,18 +162,19 @@ describe('sources and resolution', () => {
     expect(resolve(dir, { uuid: SHARED_UUID })?.uid).toBe('_shared');
   });
 
-  test('a reload that disables, deletes or rotates a user closes only that user\'s sessions', async () => {
+  test('a reload that disables, deletes or rotates a user cuts off only that user\'s sessions', async () => {
     const doc = usersDoc('l.a', 'ana', 'bob', 'cy', 'dee');
     const kv = new FakeKV({ [KV_KEYS.users]: doc });
     const env = envOf(kv);
     resetDirectoryCache(env);
     const dir = await loadDirectory(env, config({ usersRev: 'l.a' }), T0);
     const closed: string[] = [];
-    for (const u of doc.users) {
+    const handles = doc.users.map((u) => {
       const a = registry().admit(dir.byUid.get(u.id)!, '192.0.2.1', T0);
       if (!a.ok) throw new Error('not admitted');
       registry().onKill(a.handle, () => closed.push(u.name));
-    }
+      return a.handle;
+    });
     const next: LocalUsersDoc = structuredClone(doc);
     next.rev = 'l.b';
     next.users[0].on = false; // ana disabled
@@ -181,8 +182,11 @@ describe('sources and resolution', () => {
     next.users[1].uuid = '22222222-0000-4000-8000-000000000000'; // cy rotated
     kv.store.set(KV_KEYS.users, { value: JSON.stringify(next) });
     await loadDirectory(env, config({ usersRev: 'l.b' }), T0 + 1000);
+    expect(doc.users.map((u) => registry().liveSessions(u.id))).toEqual([0, 0, 0, 1]);
+    // Each closes itself at its next byte, from its own request.
+    for (const h of handles) registry().meterUp(h, 1);
+    await new Promise((r) => setTimeout(r, 1));
     expect(closed.sort()).toEqual(['ana', 'bob', 'cy']);
-    expect(registry().liveSessions(doc.users[3].id)).toBe(1);
   });
 });
 

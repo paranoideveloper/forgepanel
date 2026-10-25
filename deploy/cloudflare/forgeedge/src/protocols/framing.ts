@@ -20,9 +20,19 @@ export interface ParsedHeader {
   incomplete?: true;
 }
 
+/**
+ * How a parser checks the credential: the one value it must equal, or a
+ * predicate (the accounts directory, which knows every user's). Either way the
+ * check runs where it always did, so a wrong credential fails as early, and
+ * with the same message, whichever is used.
+ */
+export type CredentialCheck = string | ((value: string) => boolean);
+
 export interface VlessHeader {
   ok: true;
   version: number;
+  /** The client's UUID, lowercase. */
+  uuid: string;
   isUDP: boolean;
   addressType: number;
   addressRemote: string;
@@ -33,6 +43,8 @@ export interface VlessHeader {
 
 export interface TrojanHeader {
   ok: true;
+  /** hex(sha224(password)) as the client sent it. */
+  digest: string;
   command: number;
   addressType: number;
   addressRemote: string;
@@ -96,14 +108,15 @@ function readAddress(
  *   1 byte version | 16 bytes UUID | 1 byte optLen | optLen bytes addons
  *   | 1 byte command | 2 bytes port (BE) | 1 byte atype | address | payload
  */
-export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: string): VlessHeader | ParsedHeader {
+export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: CredentialCheck): VlessHeader | ParsedHeader {
   if (buf.byteLength < 24) return { ok: false, message: 'invalid data', incomplete: true };
   const bytes = new Uint8Array(buf);
   const view = new DataView(buf);
 
   const version = bytes[0];
   const uuid = uuidFromBytes(bytes, 1);
-  if (uuid !== expectedUUID.toLowerCase()) return { ok: false, message: 'invalid user' };
+  const known = typeof expectedUUID === 'string' ? uuid === expectedUUID.toLowerCase() : expectedUUID(uuid);
+  if (!known) return { ok: false, message: 'invalid user' };
 
   const optLength = bytes[17];
   const cmdIndex = 18 + optLength;
@@ -130,7 +143,7 @@ export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: string): VlessH
   if (!read.addr) return { ok: false, message: `addressValue is empty, addressType is ${addressType}` };
 
   return {
-    ok: true, version, isUDP, addressType,
+    ok: true, version, uuid, isUDP, addressType,
     addressRemote: read.addr, portRemote, rawDataIndex: read.next,
   };
 }
@@ -142,7 +155,7 @@ export function parseVlessHeader(buf: ArrayBuffer, expectedUUID: string): VlessH
  *
  * Note the trailing CRLF after the port — the payload starts at port+2+2.
  */
-export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHeader | ParsedHeader {
+export function parseTrojanHeader(buf: ArrayBuffer, password: CredentialCheck): TrojanHeader | ParsedHeader {
   if (buf.byteLength < 60) return { ok: false, message: 'invalid data', incomplete: true };
   const bytes = new Uint8Array(buf);
   const view = new DataView(buf);
@@ -151,13 +164,17 @@ export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHea
   if (bytes[56] !== 0x0d || bytes[57] !== 0x0a) {
     return { ok: false, message: 'invalid header format (missing CR LF)' };
   }
-  // Constant-time-ish compare: same length by construction, compare every byte.
-  const expected = sha224Hex(password);
-  let diff = digest.length ^ expected.length;
-  for (let i = 0; i < Math.min(digest.length, expected.length); i++) {
-    diff |= digest.charCodeAt(i) ^ expected.charCodeAt(i);
+  if (typeof password === 'string') {
+    // Constant-time-ish compare: same length by construction, compare every byte.
+    const expected = sha224Hex(password);
+    let diff = digest.length ^ expected.length;
+    for (let i = 0; i < Math.min(digest.length, expected.length); i++) {
+      diff |= digest.charCodeAt(i) ^ expected.charCodeAt(i);
+    }
+    if (diff !== 0) return { ok: false, message: 'invalid password' };
+  } else if (!password(digest)) {
+    return { ok: false, message: 'invalid password' };
   }
-  if (diff !== 0) return { ok: false, message: 'invalid password' };
 
   const cmdIndex = 58;
   if (cmdIndex + 2 > bytes.length) return { ok: false, message: 'invalid SOCKS5 request data', incomplete: true };
@@ -180,7 +197,7 @@ export function parseTrojanHeader(buf: ArrayBuffer, password: string): TrojanHea
 
   // Skip the port (2 bytes) and the trailing CRLF (2 bytes).
   return {
-    ok: true, command, addressType: atype,
+    ok: true, digest, command, addressType: atype,
     addressRemote: read.addr, portRemote, rawDataIndex: read.next + 4,
   };
 }

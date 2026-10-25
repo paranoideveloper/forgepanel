@@ -21,7 +21,7 @@
 
 import type { BackendConfig } from '../config/schema';
 import { WS_OPEN } from './ws';
-import { backendTarget, markBackend, rankBackends } from './backend';
+import { backendTarget, markBackend, rankBackends, type RelayMeter } from './backend';
 
 const WS_CLOSED = 3;
 
@@ -268,6 +268,7 @@ export function xhttpSession(
 export async function xhttpToBackend(
   request: Request,
   cfg: BackendConfig,
+  meter?: RelayMeter,
 ): Promise<{ response: Response; ok: boolean }> {
   if (!request.body) return { response: new Response('Bad Request', { status: 400 }), ok: false };
   const list = (cfg.urls ?? []).length ? cfg.urls : (cfg.url ? [cfg.url] : []);
@@ -303,7 +304,7 @@ export async function xhttpToBackend(
       continue;
     }
     markBackend(base, true, Date.now());
-    return { response: bridge(request.body, ws), ok: true };
+    return { response: bridge(request.body, ws, meter), ok: true };
   }
   return {
     response: new Response(`Backend unavailable (${failures.join('; ')})`, { status: 502 }),
@@ -311,8 +312,11 @@ export async function xhttpToBackend(
   };
 }
 
-/** Pump an upload stream into a WebSocket and the WebSocket into a download stream. */
-export function bridge(upload: ReadableStream<Uint8Array>, ws: WebSocket): Response {
+/**
+ * Pump an upload stream into a WebSocket and the WebSocket into a download
+ * stream. With a meter (a user with a cap), each direction is counted.
+ */
+export function bridge(upload: ReadableStream<Uint8Array>, ws: WebSocket, meter?: RelayMeter): Response {
   ws.accept();
   ws.binaryType = 'arraybuffer';
   let closed = false;
@@ -322,6 +326,7 @@ export function bridge(upload: ReadableStream<Uint8Array>, ws: WebSocket): Respo
   const end = (closeWS: boolean) => {
     if (closed) return;
     closed = true;
+    meter?.done();
     try { ctl?.close(); } catch { /* already closed */ }
     try { void reader.cancel(); } catch { /* released */ }
     if (closeWS) { try { ws.close(1000, ''); } catch { /* already closed */ } }
@@ -334,6 +339,7 @@ export function bridge(upload: ReadableStream<Uint8Array>, ws: WebSocket): Respo
         if (closed) return;
         const bytes = asBytes(ev.data);
         if (bytes && bytes.byteLength) {
+          meter?.down(bytes.byteLength);
           try { c.enqueue(bytes.slice()); } catch { end(true); }
         }
       });
@@ -343,12 +349,16 @@ export function bridge(upload: ReadableStream<Uint8Array>, ws: WebSocket): Respo
     cancel() { end(true); },
   });
 
+  meter?.onKill(() => end(true));
   void (async () => {
     try {
       for (;;) {
         const { value, done } = await reader.read();
         if (done || closed) return; // a finished upload leaves the download running
-        if (value && value.byteLength) ws.send(value);
+        if (value && value.byteLength) {
+          meter?.up(value.byteLength);
+          ws.send(value);
+        }
       }
     } catch {
       end(true);

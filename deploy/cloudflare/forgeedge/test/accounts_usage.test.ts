@@ -105,7 +105,9 @@ describe('per-isolate limits', () => {
 });
 
 describe('cutting sessions off', () => {
-  test('crossing a cap in this isolate closes that user\'s sessions at once, and only theirs', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 1));
+
+  test('crossing a cap in this isolate closes that user\'s sessions, and only theirs', async () => {
     const reg = new UsageRegistry();
     const closed: string[] = [];
     const a = admitted(reg, user({ limit: 1000 }), '192.0.2.1');
@@ -113,25 +115,44 @@ describe('cutting sessions off', () => {
     reg.onKill(a, () => closed.push('a'));
     reg.onKill(b, () => closed.push('b'));
     reg.meterUp(a, 600);
-    expect(closed).toEqual([]);
     reg.meterDown(a, 400);
+    expect(reg.liveSessions('u1')).toBe(0); // the slot is free at once
+    await tick(); // the close runs outside the stream callback that crossed the cap
     expect(closed).toEqual(['a']);
-    expect(reg.liveSessions('u1')).toBe(0);
     expect(reg.liveSessions('u2')).toBe(1);
   });
 
-  test('a recheck after a disable closes the session; a fresh usage base re-checks every live user', () => {
+  test('a kill only marks: each session closes itself at its next byte, not from the caller', async () => {
+    const reg = new UsageRegistry();
+    const closed: string[] = [];
+    const a = admitted(reg, user(), '192.0.2.1');
+    reg.onKill(a, () => closed.push('a'));
+    reg.killUser('u1');
+    await tick();
+    expect(closed).toEqual([]); // a panel write or another session must not touch its sockets
+    const sent: unknown[] = [];
+    const down = reg.wrapDown(a, { readyState: 1, send: (d: unknown) => sent.push(d), close() {} });
+    down.send(new Uint8Array(5));
+    await tick();
+    expect([closed, sent.length]).toEqual([['a'], 0]);
+  });
+
+  test('a recheck after a disable closes the session; a fresh usage base marks every user over a cap', async () => {
     const reg = new UsageRegistry();
     const closed: string[] = [];
     const a = admitted(reg, user(), '192.0.2.1');
     reg.onKill(a, () => closed.push('a'));
     expect(reg.recheck(a, user(), T0)).toBe(true);
     expect(reg.recheck(a, user({ on: false }), T0)).toBe(false);
+    await tick();
     expect(closed).toEqual(['a']);
 
     const b = admitted(reg, user({ uid: 'u3', limit: 100 }), '192.0.2.3');
     reg.onKill(b, () => closed.push('b'));
     reg.setBase({ ...emptyUsageDoc('e'), open: { u3: { [dayKey(T0)]: [100, 0, 1] } } }, T0);
+    expect(reg.liveSessions('u3')).toBe(0);
+    reg.meterUp(b, 1);
+    await tick();
     expect(closed).toEqual(['a', 'b']);
   });
 });
@@ -150,6 +171,18 @@ describe('paced writes', () => {
     expect(await reg.maybeFlush(sink, T0 + 29 * MIN)).toBe(0);
     expect(await reg.maybeFlush(sink, T0 + 30 * MIN)).toBe(1);
     expect(await reg.maybeFlush(sink, T0 + 61 * MIN)).toBe(0); // nothing new to write
+  });
+
+  test('a shorter interval from the fold applies to the wait already running', async () => {
+    const reg = new UsageRegistry(() => 'iso1');
+    const sink = kvSink(envOf(new FakeKV()));
+    const h = admitted(reg, user(), '192.0.2.1');
+    reg.meterUp(h, 1, T0);
+    expect(await reg.maybeFlush(sink, T0)).toBe(1); // the default 30 minutes now run
+    reg.setBase({ ...emptyUsageDoc('e'), flushMs: 10 * MIN }, T0 + MIN);
+    reg.meterUp(h, 1, T0 + 2 * MIN);
+    expect(await reg.maybeFlush(sink, T0 + 9 * MIN)).toBe(0);
+    expect(await reg.maybeFlush(sink, T0 + 10 * MIN)).toBe(1);
   });
 
   test('an idle isolate with a megabyte unwritten flushes early, borrowing the next token', async () => {

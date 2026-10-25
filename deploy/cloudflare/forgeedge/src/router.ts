@@ -38,6 +38,7 @@ import { getJSON } from './config/store';
 import { KV_KEYS } from './config/schema';
 import { type CanonicalFeed, emptyFeed } from './edge/feed';
 import { directoryFor } from './accounts/directory';
+import { accountsFor, backendGate } from './accounts/session';
 import { statusForToken } from './accounts/status';
 
 /**
@@ -71,10 +72,9 @@ async function decoy(request: Request, fallbackHost: string): Promise<Response> 
 
 /**
  * `ctx` is optional so a bare `route(request, env)` (the tests, the dev tools)
- * keeps working. It is for the data path to write usage after the response,
- * once the protocol handlers meter (accounts/usage.ts maybeFlush).
+ * keeps working; with it the data path writes usage after the response.
  */
-export async function route(request: Request, env: Env, _ctx?: ExecutionContext): Promise<Response> {
+export async function route(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const cfg = await loadConfig(env);
   // Secrets are a control-path concern only. Every proxied connection is a
@@ -97,14 +97,23 @@ export async function route(request: Request, env: Env, _ctx?: ExecutionContext)
 
   // --- 1. data path -------------------------------------------------------
   if (isUpgrade) {
+    // Who may connect: every user's credentials, or only the shared one on a
+    // Worker that never had users (no KV operation then).
+    const accounts = await accountsFor(env, cfg, request, url, ctx);
     // Backend Mode short-circuits everything: the Worker relays the upgrade to
     // the operator's VPS, which has real UDP and the full protocol matrix.
     if (cfg.backend.enabled && (cfg.backend.url || (cfg.backend.urls ?? []).length)) {
-      const result = await forwardToBackend(request, cfg.backend);
-      // Strict (fallbackToEdge off): the answer is the backend's or nothing —
-      // traffic never exits from a Cloudflare IP.
-      if (result.ok || !cfg.backend.fallbackToEdge) return result.response;
-      console.log('[forgeedge] every backend refused the upgrade; terminating at the edge');
+      // A local user is admitted by their path token; a refusal is the decoy.
+      const gate = backendGate(accounts, cfg);
+      if (gate.refuse) return decoy(request, cfg.fallbackHost);
+      if (gate.viaBackend) {
+        const result = await forwardToBackend(request, cfg.backend, gate.meter);
+        if (!result.ok) gate.meter?.done();
+        // Strict (fallbackToEdge off): the answer is the backend's or nothing —
+        // traffic never exits from a Cloudflare IP.
+        if (result.ok || !cfg.backend.fallbackToEdge) return result.response;
+        console.log('[forgeedge] every backend refused the upgrade; terminating at the edge');
+      }
     }
 
     const kind = url.pathname.split('/').filter(Boolean)[0];
@@ -125,10 +134,10 @@ export async function route(request: Request, env: Env, _ctx?: ExecutionContext)
     try {
       if (kind === 'vl') {
         return vlessOverWS(request, {
-          uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, ingress,
+          uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle, ingress, accounts,
         });
       }
-      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle, ingress });
+      return trojanOverWS(request, { password: cfg.trojanPassword, outbound, handle: admit.handle, ingress, accounts });
     } catch (e) {
       // worker.ts turns any throw out of here into a bare 400, so without this
       // the slot leaks silently and the limiter becomes the outage.
@@ -144,9 +153,15 @@ export async function route(request: Request, env: Env, _ctx?: ExecutionContext)
     const kind = url.pathname.split('/').filter(Boolean)[0];
     if (kind === 'xv' || kind === 'xt') {
       setRuntimeConfig(cfg);
+      const accounts = await accountsFor(env, cfg, request, url, ctx);
       if (cfg.backend.enabled && (cfg.backend.url || (cfg.backend.urls ?? []).length)) {
-        const result = await xhttpToBackend(request, cfg.backend);
-        if (result.ok || !cfg.backend.fallbackToEdge) return result.response;
+        const gate = backendGate(accounts, cfg);
+        if (gate.refuse) return decoy(request, cfg.fallbackHost);
+        if (gate.viaBackend) {
+          const result = await xhttpToBackend(request, cfg.backend, gate.meter);
+          if (!result.ok) gate.meter?.done();
+          if (result.ok || !cfg.backend.fallbackToEdge) return result.response;
+        }
       }
       const admit = admitIP(request.headers.get('CF-Connecting-IP') ?? '', cfg.limits);
       if (!admit.ok) return decoy(request, cfg.fallbackHost);
@@ -155,11 +170,11 @@ export async function route(request: Request, env: Env, _ctx?: ExecutionContext)
           if (kind === 'xv') {
             vlessOverSocket(sock, '', {
               uuid: cfg.vlessUUID, outbound, dohUpstream: cfg.dohUpstream, handle: admit.handle,
-              byteStream: true, ingress,
+              byteStream: true, ingress, accounts,
             });
           } else {
             trojanOverSocket(sock, '', {
-              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true, ingress,
+              password: cfg.trojanPassword, outbound, handle: admit.handle, byteStream: true, ingress, accounts,
             });
           }
         });

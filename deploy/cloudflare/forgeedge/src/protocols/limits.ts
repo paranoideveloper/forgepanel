@@ -17,12 +17,10 @@
  *    that only ever increments is strictly worse than none. The VPS terminates
  *    those connections and owns their limiting.
  *
- *  - `perUUIDConcurrent` is DECLARED, NOT ENFORCED. Enforcing it needs the UUID
- *    surfaced out of `parseVlessHeader` (framing.ts computes it and throws it
- *    away) and a handle re-keyed mid-connection, and it is near-degenerate until
- *    the edge accepts more than one UUID — router.ts authenticates every VLESS
- *    connection against the single `cfg.vlessUUID`. The key ships now so its
- *    shape is fixed; the enforcement is a separate change.
+ *  - `perUUIDConcurrent` is enforced per user, not here: accounts/usage.ts
+ *    admits each edge session against the user's own cap or this default, per
+ *    isolate like everything in this file, and never for the shared credential
+ *    (a family behind one bot link). It applies only while `enabled` is on.
  *
  * The two bounds that ARE enforced are checked in `admitIP` and released by
  * `releaseConnection`, which the data-path handlers hook to both `close` and

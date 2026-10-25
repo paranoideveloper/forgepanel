@@ -12,9 +12,10 @@
 import { getGlobalConfig } from '../config/runtime';
 import { HeaderReader, parseVlessHeader, vlessResponseHeader } from './framing';
 import { handleTCPOutbound } from './outbound';
-import { readableFromWebSocket, remoteWriter, safeCloseSocket, WS_OPEN, concatBytes } from './ws';
+import { readableFromWebSocket, remoteWriter, safeCloseSocket, safeCloseWebSocket, WS_OPEN, concatBytes } from './ws';
 import { releaseConnection, type ConnHandle, type IngressCap } from './limits';
 import type { OutboundOptions } from './outbound';
+import { AcctSession, type AccountsContext } from '../accounts/session';
 
 export interface VlessHandlerOptions {
   uuid: string;
@@ -30,6 +31,11 @@ export interface VlessHandlerOptions {
   byteStream?: boolean;
   /** Bound on client-to-remote data queued for this connection (see ws.ts). */
   ingress?: IngressCap;
+  /**
+   * Per-user accounts (accounts/session.ts): any user's UUID, admission and
+   * metering. Without it only `uuid` is accepted and nothing is counted.
+   */
+  accounts?: AccountsContext;
 }
 
 export function vlessOverWS(request: Request, opts: VlessHandlerOptions): Response {
@@ -50,10 +56,15 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
 
   // Before anything that can throw, and on BOTH events: `close` and `error` are
   // separate listeners on this socket (see ws.ts) and an errored socket need not
-  // also close. releaseConnection is idempotent, so one that fires both is
+  // also close. Both releases are idempotent, so one that fires both is
   // counted once.
-  server.addEventListener('close', () => releaseConnection(opts.handle));
-  server.addEventListener('error', () => releaseConnection(opts.handle));
+  const acct = opts.accounts ? new AcctSession(opts.accounts) : null;
+  const release = () => {
+    releaseConnection(opts.handle);
+    acct?.release();
+  };
+  server.addEventListener('close', release);
+  server.addEventListener('error', release);
 
   let address = '';
   let tag = '';
@@ -70,16 +81,20 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
   const readable = readableFromWebSocket(server, earlyData, log, opts.ingress, () => {
     // A client flooding the queue need not answer our close, so neither its
     // close event nor the remote's own teardown can be waited for.
-    releaseConnection(opts.handle);
+    release();
     safeCloseSocket(remote.value);
   });
 
   let udpWrite: ((chunk: ArrayBuffer) => Promise<void>) | null = null;
   let isDns = false;
-  const header = opts.byteStream ? new HeaderReader((b) => parseVlessHeader(b, opts.uuid)) : null;
+  const check = acct ? acct.vless() : opts.uuid;
+  const header = opts.byteStream ? new HeaderReader((b) => parseVlessHeader(b, check)) : null;
+  // Where answers go: the client socket, metered once a user is admitted.
+  let down = server;
 
   const sink = new WritableStream({
     async write(chunk: ArrayBuffer) {
+      acct?.up(chunk.byteLength);
       if (isDns && udpWrite) return udpWrite(chunk);
 
       if (remote.value) return writeRemote(chunk);
@@ -90,9 +105,17 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
         if (!got) return; // the rest of the header is still on its way
         ({ buf: chunk, parsed } = got);
       } else {
-        parsed = parseVlessHeader(chunk, opts.uuid);
+        parsed = parseVlessHeader(chunk, check);
       }
       if (!parsed.ok) throw new Error(parsed.message);
+      // Refused like a wrong UUID; counts the header chunk (with any earlier
+      // partial reads it was joined from) as upload.
+      if (acct) {
+        down = acct.admit(server, chunk.byteLength, () => {
+          safeCloseSocket(remote.value);
+          safeCloseWebSocket(server);
+        });
+      }
 
       address = parsed.addressRemote;
       tag = `${parsed.portRemote} ${parsed.isUDP ? 'udp' : 'tcp'}`;
@@ -107,14 +130,14 @@ export function vlessOverSocket(server: WebSocket, earlyData: string, opts: Vles
           throw new Error('UDP is only proxied for DNS (port 53); enable Backend Mode for full UDP');
         }
         isDns = true;
-        udpWrite = makeDnsRelay(server, responseHeader, opts.dohUpstream, log);
+        udpWrite = makeDnsRelay(down, responseHeader, opts.dohUpstream, log);
         await udpWrite(payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength));
         return;
       }
 
       await handleTCPOutbound(
         remote, parsed.addressRemote, parsed.portRemote,
-        payload, server, responseHeader, opts.outbound, log,
+        payload, down, responseHeader, opts.outbound, log,
       );
     },
     close() { safeCloseSocket(remote.value); },

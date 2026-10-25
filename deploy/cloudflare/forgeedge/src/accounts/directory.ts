@@ -23,6 +23,7 @@ import type { Env } from '../env';
 import { type EdgeConfig, KV_KEYS } from '../config/schema';
 import { getJSON, getJSONStrict, putJSON } from '../config/store';
 import { sha224Hex, sha256Hex } from '../common/sha';
+import { timingSafeEqual } from '../common/http';
 import type { CanonicalFeed } from '../edge/feed';
 import { wsPath } from '../edge/nodes';
 import { registry } from './usage';
@@ -144,7 +145,9 @@ export function resolve(dir: Directory, cred: { uuid?: string; th?: string }, pa
   const uuid = cred.uuid?.toLowerCase();
   const hit = uuid ? dir.byUUID.get(uuid) : cred.th ? dir.byTrojan.get(cred.th) : undefined;
   if (hit) return hit;
-  const shared = uuid ? uuid === dir.shared.uuid : cred.th === dir.sharedTH;
+  // The shared credential is compared in constant time, as the parsers did;
+  // the per-user lookups above are map hits (see the accounts design).
+  const shared = uuid ? timingSafeEqual(uuid, dir.shared.uuid) : !!cred.th && timingSafeEqual(cred.th, dir.sharedTH);
   if (!shared) return null;
   const byPt = pathTok ? dir.byPath.get(pathTok) : undefined;
   if (byPt && byPt.kind === 'local') return byPt;
@@ -157,7 +160,6 @@ interface CacheEntry {
   rev: string;
   at: number;
   goodAt: number;
-  inflight?: Promise<DirectoryDocs>;
   assembled: WeakMap<EdgeConfig, Directory>;
 }
 
@@ -203,17 +205,16 @@ export async function loadDirectory(env: Env, cfg: EdgeConfig, now = Date.now())
   const key = env.KV as unknown as object;
   const entry = cache.get(key);
   if (entry && entry.rev === cfg.usersRev && now - entry.at < RELOAD_MS) return assemble(entry, cfg);
-  if (entry?.inflight) {
-    await entry.inflight.catch(() => undefined);
-    return assemble(cache.get(key)!, cfg);
-  }
+  // Each request reads for itself. workerd lets a request wait only on its own
+  // I/O: a read shared with a request that ended first is cancelled and never
+  // settles, and every later load waiting on it would hang. Concurrent cold
+  // loads cost a duplicate read, and only at a rev change.
   const target: CacheEntry = entry ?? { docs: { users: null, feedidx: null }, rev: '', at: 0, goodAt: 0, assembled: new WeakMap() };
   cache.set(key, target);
-  const inflight = readDocs(env);
-  target.inflight = inflight;
   try {
-    const docs = await inflight;
-    if (entry) killChanged(entry.docs, docs);
+    const before = target.docs;
+    const docs = await readDocs(env);
+    if (entry) killChanged(before, docs);
     Object.assign(target, { docs, rev: cfg.usersRev, at: now, goodAt: now, assembled: new WeakMap() });
   } catch (e) {
     // Retry after the reload interval, not on every request. Past an hour the
@@ -225,8 +226,6 @@ export async function loadDirectory(env: Env, cfg: EdgeConfig, now = Date.now())
       target.docs = { users: null, feedidx: null };
       target.assembled = new WeakMap();
     }
-  } finally {
-    target.inflight = undefined;
   }
   return assemble(target, cfg);
 }

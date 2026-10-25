@@ -94,9 +94,8 @@ export interface LimitsConfig {
   /** New edge-terminated connections per minute from one client IP (token bucket). */
   perIPNewPerMinute: number;
   /**
-   * Live sockets allowed per credential. DECLARED, NOT ENFORCED — see the
-   * header of `protocols/limits.ts` for the two reasons. Present so the config
-   * key exists with its final shape before anything starts reading it.
+   * Live edge sessions allowed per user that sets no cap of its own: enforced
+   * per isolate by accounts/usage.ts, never for the shared credential.
    */
   perUUIDConcurrent: number;
   /**
