@@ -29,6 +29,14 @@ matched), sing-box, Brook, frp and wstunnel against GitHub's asset digests.
   UDP echo service answered through each tunnel, and wstunnel refused a client
   with the wrong path prefix. wstunnel 11 kept every flag the panel writes.
 
+### Security — toolchain
+
+- **Go 1.27.1 → 1.27.4, golang.org/x/net v0.59.0 → v0.60.0.** `govulncheck`
+  found 12 vulnerabilities the panel's code reaches on 1.27.1: its HTTPS and
+  HTTP/2 server (`net/http`, `net/http/internal/http2`, `x/net/http2`),
+  `net/textproto`, `crypto/tls`, and certificate verification in
+  `crypto/x509`. After the move: none.
+
 ### Fixed
 
 - **Brook could not be installed.** Upstream rebuilt every v20270101 binary in

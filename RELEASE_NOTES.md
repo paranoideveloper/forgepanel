@@ -29,9 +29,11 @@ The pins now match what GitHub serves.
 
 ## Also in this release
 
-Security releases inside Xray (root-store cleanup, multipath TCP off by
-default), frp and wstunnel re-verified with real TCP and UDP traffic through
-the tunnels, and everything merged since v1.23.0: hide an inbound from
+The panel itself is built with Go 1.27.4 and golang.org/x/net v0.60.0, which
+close 12 vulnerabilities `govulncheck` found reachable in its HTTPS/HTTP/2
+server and certificate handling on Go 1.27.1. Security releases inside Xray
+(root-store cleanup, multipath TCP off by default), frp and wstunnel
+re-verified with real TCP and UDP traffic through the tunnels, and everything merged since v1.23.0: hide an inbound from
 subscriptions without stopping it, disconnect a user with a hold, Telegram
 invite links for customers, and fixes for TLS links on automatic certificates,
 VMess + TLS on sing-box apps, WireGuard in the xray-format subscription, and
