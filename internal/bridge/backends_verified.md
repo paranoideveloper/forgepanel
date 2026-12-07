@@ -15,8 +15,24 @@ say the server is down, and the panel is showing green.
 |----------|----------|----------------------------------------------|
 | backhaul | v0.7.2   | `backhaul_linux_amd64.tar.gz`                |
 | rathole  | v0.5.0   | `rathole-x86_64-unknown-linux-gnu.zip`       |
-| frp      | v0.71.0  | `frp_0.71.0_linux_amd64.tar.gz`              |
-| wstunnel | v10.6.2  | `wstunnel_10.6.2_linux_amd64.tar.gz`         |
+| frp      | v0.72.0  | `frp_0.72.0_linux_amd64.tar.gz`              |
+| wstunnel | v11.1.0  | `wstunnel_11.1.0_linux_amd64.tar.gz`         |
+
+**2026-12-07 re-check (frp v0.72.0, wstunnel v11.1.0).** Both re-run against
+the configs `Render()` produces, and this time traffic was sent, not only
+accepted: a TCP and a UDP echo service behind each tunnel answered through it.
+
+```
+$ frps verify -c frp_exit.toml       → syntax is ok
+$ frpc verify -c frp_bridge.toml     → syntax is ok
+$ frpc verify -c bad.toml            → exit=1  unknown proxy type: nonsense
+frps + frpc, tcp + udp proxies       → TCP b'tcp:hi'  UDP b'udp:hi'
+wstunnel server/client, -L udp + tcp → TCP b'tcp:hi'  UDP b'udp:hi'
+wstunnel client with the wrong path prefix → connection closed, no reply
+```
+
+wstunnel 11 kept every flag the renderer writes (`-L`, `-P/--http-upgrade-path-prefix`,
+`-r/--restrict-http-upgrade-path-prefix`), so the templates did not change.
 
 **rathole moved orgs.** `rapiz1/rathole` 301-redirects to `rathole-org/rathole`.
 Following the redirect silently works until it stops, so the descriptor names

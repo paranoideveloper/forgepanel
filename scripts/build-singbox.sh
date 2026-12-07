@@ -31,7 +31,7 @@ set -euo pipefail
 
 # Pinned to match internal/core/binmgr. Changing it here without changing it
 # there means the panel verifies a checksum for a version it did not ask for.
-SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.2}"
+SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.8}"
 
 # The official tag set, plus the one the official build omits. Kept as a single
 # sorted string so a diff against `sing-box version` is exact.
@@ -45,7 +45,7 @@ BUILD_TAGS="${OFFICIAL_TAGS},with_v2ray_api"
 # PATH" because the checksum binmgr verifies is only reproducible with the same
 # compiler: the release machine and the PaaS image's Docker build both land on
 # this exact toolchain, so both produce the pinned bytes.
-export GOTOOLCHAIN="${GOTOOLCHAIN_PIN:-go1.26.8}"
+export GOTOOLCHAIN="${GOTOOLCHAIN_PIN:-go1.26.11}"
 # The official release's link-time runtime defaults (release/LDFLAGS upstream).
 # Without them the build differs from the official one in behaviour, not only in
 # metering: SHA-1 TLS signatures and multipath TCP would follow Go's defaults.

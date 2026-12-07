@@ -278,8 +278,8 @@ Four backends, all checked against their own binaries before being offered:
 |----------|---------|-------|
 | Backhaul | v0.7.2  | built for this problem, most used inside Iran. **Raises the host's rmem_max/wmem_max on start**, which changes networking for everything else on that machine |
 | rathole  | v0.5.0  | small and strict — rejects an unknown key rather than ignoring it, so a typo fails at start instead of silently disabling a service |
-| frp      | v0.71.0 | most mature, and the only one that validates a config without starting (`frps verify -c`) |
-| wstunnel | v10.6.2 | tunnels over WebSocket/HTTP2, so the hop looks like ordinary web traffic and survives a CDN or HTTP proxy in the path |
+| frp      | v0.72.0 | most mature, and the only one that validates a config without starting (`frps verify -c`) |
+| wstunnel | v11.1.0 | tunnels over WebSocket/HTTP2, so the hop looks like ordinary web traffic and survives a CDN or HTTP proxy in the path |
 
 **All four carry UDP.** That is the property that decides whether Hysteria2,
 TUIC and WireGuard survive the hop, and it is not cosmetic: a TCP-only bridge

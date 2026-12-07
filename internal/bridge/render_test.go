@@ -213,8 +213,8 @@ func TestAssetNamesMatchTheRealReleases(t *testing.T) {
 	cases := map[string]string{
 		"backhaul": "backhaul_linux_amd64.tar.gz",
 		"rathole":  "rathole-x86_64-unknown-linux-gnu.zip",
-		"frp":      "frp_0.71.0_linux_amd64.tar.gz",
-		"wstunnel": "wstunnel_10.6.2_linux_amd64.tar.gz",
+		"frp":      "frp_0.72.0_linux_amd64.tar.gz",
+		"wstunnel": "wstunnel_11.1.0_linux_amd64.tar.gz",
 	}
 	for name, want := range cases {
 		b, err := Get(name)

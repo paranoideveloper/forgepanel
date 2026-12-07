@@ -1,3 +1,42 @@
+# ForgePanel v1.24.0 — Release Notes
+
+Current cores: **Xray v26.11.9**, **sing-box 1.14.8**, **frp v0.72.0**,
+**wstunnel v11.1.0**. Brook v20270101, Backhaul v0.7.2 and rathole v0.5.0 are
+already the latest releases.
+
+## Read this before upgrading: REALITY and sing-box based apps
+
+Xray v26.9.9 and later refuse a REALITY ClientHello that does not offer the
+post-quantum X25519MLKEM768 key share first. There is no setting for it.
+Measured against v26.11.9:
+
+| client | REALITY |
+|---|---|
+| Xray 26.2.6, 26.3.27, 26.11.9 (v2rayNG, v2rayN, Streisand …) | connects |
+| sing-box 1.14.5 – 1.14.8 | connects |
+| sing-box 1.14.3, 1.14.2, 1.13.21, 1.12.25 | refused |
+
+Users of an app built on an older sing-box (Hiddify, NekoBox, Karing …) need an
+app update for REALITY inbounds. If that cannot happen yet, pin Xray v26.7.28
+again from the Engines page; everything else in this release still applies.
+
+## Brook installs work again
+
+Upstream rebuilt every Brook v20270101 binary in place on 2026-11-07 (same
+version, built with Go 1.27.3). The old digests refused the new bytes, so every
+install that fetched Brook stopped at the checksum, the PaaS image included.
+The pins now match what GitHub serves.
+
+## Also in this release
+
+Security releases inside Xray (root-store cleanup, multipath TCP off by
+default), frp and wstunnel re-verified with real TCP and UDP traffic through
+the tunnels, and everything merged since v1.23.0: hide an inbound from
+subscriptions without stopping it, disconnect a user with a hold, Telegram
+invite links for customers, and fixes for TLS links on automatic certificates,
+VMess + TLS on sing-box apps, WireGuard in the xray-format subscription, and
+installs on images without `file(1)`. The full list is in CHANGELOG.md.
+
 # ForgePanel v1.23.0 — Release Notes
 
 New engines: **Xray v26.7.28**, **sing-box 1.14.2**, **Brook v20270101**.

@@ -358,6 +358,13 @@ func xrayStream(t model.Transport, sec model.Security, sni string, inbound bool)
 				// 1.13 and 1.14 and Xray 26.2.6; with "0.0.0" all of them
 				// connected. "0.0.0" keeps the behaviour every earlier pinned
 				// core had: no client version gate.
+				//
+				// This does NOT reopen the door for every sing-box app. From
+				// v26.9.9 the REALITY server also refuses a ClientHello whose
+				// key shares do not start with X25519MLKEM768, and no setting
+				// turns that off. Measured against v26.11.9: sing-box 1.14.5
+				// through 1.14.8 connect; 1.14.3, 1.14.2, 1.13.21 and 1.12.25
+				// are refused; Xray clients from 26.2.6 up all connect.
 				rs["minClientVer"] = "0.0.0"
 			}
 

@@ -1,6 +1,72 @@
 # Changelog
 
-## Unreleased
+## v1.24.0 — Current cores
+
+The pinned cores move forward: **Xray v26.11.9**, **sing-box 1.14.8**, and in
+the relay bridges **frp v0.72.0** and **wstunnel v11.1.0**. Brook stays at
+v20270101 with new digests (see below); Backhaul v0.7.2 and rathole v0.5.0 are
+still the latest releases. Every artifact is pinned by SHA-256: the 16 Xray
+archives against upstream's `.dgst` files and GitHub's asset digests (16/16
+matched), sing-box, Brook, frp and wstunnel against GitHub's asset digests.
+
+### Changed — engines
+
+- **Xray v26.7.28 → v26.11.9.** Brings the October security releases: the
+  root store drops the three CAs whose intermediates were broken (v26.10.21)
+  and multipath TCP is off by default (v26.10.31).
+- **REALITY and sing-box based apps.** Since v26.9.9 a REALITY server refuses
+  a ClientHello whose key shares do not start with X25519MLKEM768, and no
+  setting turns that off. Measured against v26.11.9: sing-box **1.14.5 to
+  1.14.8 connect**; 1.14.3, 1.14.2, 1.13.21 and 1.12.25 are refused. Every
+  Xray client from 26.2.6 up connects. Apps built on an older sing-box need
+  updating to use REALITY inbounds; an operator who cannot wait for that can
+  pin Xray v26.7.28 again from the Engines page.
+- **sing-box 1.14.2 → 1.14.8.** Same official tag set and linker flags; the
+  metered build (`with_v2ray_api`) moves with it, and `build-singbox.sh` now
+  pins go1.26.11, the toolchain upstream built 1.14.8 with.
+- **frp v0.71.0 → v0.72.0, wstunnel v10.6.2 → v11.1.0.** Both were re-run
+  against the configs the panel renders, this time with traffic: a TCP and a
+  UDP echo service answered through each tunnel, and wstunnel refused a client
+  with the wrong path prefix. wstunnel 11 kept every flag the panel writes.
+
+### Fixed
+
+- **Brook could not be installed.** Upstream rebuilt every v20270101 binary in
+  place on 2026-11-07 (same version and source stamp, built with Go 1.27.3),
+  so the pinned digests refused the new bytes and every install that fetched
+  Brook, the PaaS image included, stopped at the checksum. The 13 Brook pins
+  now carry the current digests.
+
+### Added
+
+- **Hide an inbound from subscriptions without stopping it.** It keeps serving
+  and counting traffic for anyone already using it, and is left out of every
+  subscription format and the Worker sync. A switch in the inbound form.
+- **Disconnect a user, with a hold.** Holds the user out of the cores so the
+  client cannot reconnect at once, then closes their established TCP
+  connections. An address another online user also uses is left open and
+  reported. `POST /api/admin/users/:id/disconnect` and `/reconnect`.
+- **Telegram invite links for customers.** `t.me/<bot>?start=<sub token>`
+  links the first Telegram account that opens it; a linked customer gets
+  `/me` and `/sub`, and admins get `/broadcast`.
+
+### Fixed — links and engines
+
+- **Every TLS link on a domain with an automatic certificate was treated as
+  self-signed**: xray-format subscriptions pinned a certificate the server was
+  not presenting, and Hysteria2, TUIC and AnyTLS links turned verification off.
+- **VMess + TLS failed on every sing-box based app**: links said `auto`, which
+  sing-box resolves to no body encryption under TLS. Client configs now name
+  `aes-128-gcm`.
+- **WireGuard in the xray-format subscription shipped an empty secret key.**
+  It now uses the provisioned client's key, address and preshared key.
+- **AmneziaWG and kernel WireGuard inbounds read as serving on a host without
+  their module**, and went out in subscriptions while nothing listened. They
+  are now reported as not serving, with the reason.
+- **The installer stopped on minimal cloud images** that ship without
+  `file(1)`. The architecture check reads the ELF header itself.
+- **PaaS**: WebSocket and HTTPUpgrade links behind an HTTP/2 edge pin ALPN
+  `http/1.1`, so the upgrade is not lost to an h2 negotiation.
 
 ### Security — toolchain and dependencies
 

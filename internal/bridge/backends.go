@@ -79,7 +79,8 @@ type Backend struct {
 
 // backends is the registry.
 //
-// Every field below was checked against the real binary on 2026-08-26; the
+// Every field below was checked against the real binary on 2026-08-26 (frp and
+// wstunnel again on 2026-12-07, at the versions pinned now); the
 // commands and their output are recorded in backends_verified.md so the next
 // person can re-run them rather than trust this comment.
 var backends = map[string]Backend{
@@ -113,8 +114,8 @@ var backends = map[string]Backend{
 		Name: "frp", Title: "frp",
 		Owner: "fatedier", Repo: "frp",
 		AssetPattern: "frp_%s_linux_amd64.tar.gz", Exe: "frps", PeerExe: "frpc",
-		PinnedVersion: "v0.71.0",
-		SHA256:        "84f27e39f11169f7adcef8e8b70c9329de17747b1f14dad9fb95eef5682ea716",
+		PinnedVersion: "v0.72.0",
+		SHA256:        "daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804",
 		CarriesUDP:    true, ConfigFormat: "toml",
 		// The only one of the four that can check a config without starting.
 		VerifyArgs: []string{"verify", "-c"},
@@ -126,8 +127,8 @@ var backends = map[string]Backend{
 		Name: "wstunnel", Title: "wstunnel",
 		Owner: "erebe", Repo: "wstunnel",
 		AssetPattern: "wstunnel_%s_linux_amd64.tar.gz", Exe: "wstunnel",
-		PinnedVersion: "v10.6.2",
-		SHA256:        "db6064cca0515b67f8652e201cff8e27553b8cbb7216b2e19241311e34868e6e",
+		PinnedVersion: "v11.1.0",
+		SHA256:        "512edf4e7bb64fc133522220123514868fae75b5bae4124b53e396787276aa23",
 		CarriesUDP:    true, ConfigFormat: "args",
 		Notes: "Tunnels over WebSocket or HTTP/2, so the hop looks like ordinary web " +
 			"traffic and survives a CDN or an HTTP proxy in the path. Configured " +

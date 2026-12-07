@@ -151,7 +151,7 @@ func specs() map[string]engineSpec {
 		ProfileXray: {
 			Profile: ProfileXray,
 			// XTLS tags its images without the "v" its GitHub releases carry:
-			// ghcr.io/xtls/xray-core:26.7.28 exists, :v26.7.28 is a 404.
+			// ghcr.io/xtls/xray-core:26.11.9 exists, :v26.11.9 is a 404.
 			Image: "ghcr.io/xtls/xray-core", Tag: strings.TrimPrefix(binmgr.XrayVersion, "v"),
 			Command: []string{"run", "-c", "/etc/forgepanel/xray/config.json"},
 			Ports: []portSpec{

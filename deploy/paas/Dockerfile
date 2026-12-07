@@ -62,7 +62,7 @@ RUN VP=github.com/forgepanel/forgepanel/internal/version && \
 # gcompat provides the glibc loader, which is how the official binary runs too.
 FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS singbox
 ARG TARGETARCH
-ARG SINGBOX_VERSION=1.14.2
+ARG SINGBOX_VERSION=1.14.8
 WORKDIR /src
 COPY scripts/build-singbox.sh scripts/build-singbox.sh
 COPY licenses/sing-box licenses/sing-box
@@ -82,24 +82,24 @@ RUN SINGBOX_VERSION="${SINGBOX_VERSION}" TARGETS="${TARGETARCH:-amd64}" \
 # keeps the versions and digests here equal to binmgr's.
 FROM alpine:3.21 AS cores
 ARG TARGETARCH
-ARG XRAY_VERSION=v26.7.28
-ARG SINGBOX_VERSION=1.14.2
+ARG XRAY_VERSION=v26.11.9
+ARG SINGBOX_VERSION=1.14.8
 ARG BROOK_VERSION=v20270101
 RUN apk add --no-cache curl unzip tar
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
       amd64) XRAY_ASSET=Xray-linux-64.zip; \
-             XRAY_SHA=8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40; \
+             XRAY_SHA=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82; \
              BROOK_ASSET=brook_linux_amd64; \
-             BROOK_SHA=1541081e05e1e0de3a55eb548e8c9b5a99bfdac360c2eb98702ec5c20c968b7e; \
+             BROOK_SHA=f8fbef10e740334a21d7b0c020594210d9b0c47b2bf13c3056793107e0de1344; \
              SB_TAIL=linux-amd64; \
-             SB_SHA=a684484d7477d1437282ee411f4d131d0340aaad60a7868841ebd5d87dd8a0c6 ;; \
+             SB_SHA=6e8f1df4be5a483351e55a2e6ab24e21b7a2c804d2d787a7899c7a969ee9f9b7 ;; \
       arm64) XRAY_ASSET=Xray-linux-arm64-v8a.zip; \
-             XRAY_SHA=f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501; \
+             XRAY_SHA=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be; \
              BROOK_ASSET=brook_linux_arm64; \
-             BROOK_SHA=8f81c73a778a244a778eb27315808dd2b41e1532f797bbf1a0e8af66c3c02793; \
+             BROOK_SHA=5c631bcae7a0fbb52e084df508561f3f38f8c5c476506737eb12d4d435e4c15e; \
              SB_TAIL=linux-arm64; \
-             SB_SHA=b43a1fb1bda131c6653576741ce527eb2bdeab7c9308ca90ee8b972abb7e4a7f ;; \
+             SB_SHA=26f6c5b2d0b5aa6d7397e55dfe594bdcd4cdb2a40e196bbe01c2acacd111fd70 ;; \
       *) echo "no pinned cores for ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     fetch() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$3  $1" | sha256sum -c -; }; \
@@ -130,8 +130,8 @@ RUN set -eux; \
 COPY --from=singbox /out/ /opt/forgepanel-singbox/
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
-      amd64) SBM_SHA=68b791b100c962f985d37480a005de412aea2f657604d21f3327ca5898217bda ;; \
-      arm64) SBM_SHA=819ba16bc02583d399e135cfbc5c757e3d6666ccfd5c2d6abeb57a6f447f25d6 ;; \
+      amd64) SBM_SHA=bb1cc85f57b2de7cd1278a147743381283e0dcd5814547853fa5d71028099b85 ;; \
+      arm64) SBM_SHA=57580eeb7829ea95657a5ad917614bcea8bc111a3ed62e820ab3479104adda7e ;; \
     esac; \
     f="/opt/forgepanel-singbox/sing-box-${SINGBOX_VERSION}-linux-${TARGETARCH:-amd64}"; \
     mkdir -p /opt/forgepanel-singbox/bin /opt/forgepanel-singbox/licenses; \

@@ -27,8 +27,8 @@ import (
 
 // Pinned versions (spec §6: pinned, checksum-verified).
 const (
-	XrayVersion    = "v26.7.28"
-	SingboxVersion = "1.14.2"
+	XrayVersion    = "v26.11.9"
+	SingboxVersion = "1.14.8"
 	BrookVersion   = "v20270101"
 )
 
@@ -239,50 +239,50 @@ func versionFor(e Engine) string {
 var pinnedSHA256 = map[string]string{
 	// Xray-core, one archive per published GOOS/GOARCH. Every value below was
 	// cross-checked against the .dgst file upstream publishes beside the asset.
-	"Xray-linux-32.zip":          "87ee3f90e48fe4b930c69ba4bcf7376a44e9b6caebbe8d4479b3b795c8ff3fa2",
-	"Xray-linux-64.zip":          "8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40",
-	"Xray-linux-arm32-v5.zip":    "f11efbba5174b0f676d332153a60f261e896415de072e0553440ba9cee7b0c06",
-	"Xray-linux-arm32-v6.zip":    "8a6e29f36d16a25ea4c80ddabf1cca79f9d06e73a7a2170dc1b5726d6b8afda5",
-	"Xray-linux-arm32-v7a.zip":   "a23cae6991ea1224e4e3381cae4ada8c3d5afc438a851ab0b2eda2f391dc4072",
-	"Xray-linux-arm64-v8a.zip":   "f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501",
-	"Xray-linux-riscv64.zip":     "aba048426d8a3381751e53c54af6f84c9f831d881dc28aed77bd7b40bc1814c0",
-	"Xray-macos-64.zip":          "812f7d9de6d3506795eabda2f6928ba301c632c3fe6fa39c52ea8e0ed9e4e244",
-	"Xray-macos-arm64-v8a.zip":   "9b99a351febe31b7e0c7f22deeb1577a1da0b98aaa51aec7fd17832e68cf63d6",
-	"Xray-freebsd-32.zip":        "995b07a84043bdbb65813be8fdd56466aaec827edb0c39c00617317743366c53",
-	"Xray-freebsd-64.zip":        "4ad50ef85c643685230f6fd65d0d55b0472dac343da4bda65940399c588a85ca",
-	"Xray-freebsd-arm32-v7a.zip": "aefa752c4e521dad774b483eff614f045d42ba1dec64d8ff3b19a73b8934309b",
-	"Xray-freebsd-arm64-v8a.zip": "12313ac8cff2f8c1de539668b3ba63e0c313f77c3048f25c9541c8800178ec07",
-	"Xray-windows-32.zip":        "e10308e5abcf375eee1bb044fcdfcd885dbefdac4212888b7e37e8bbea724d7b",
-	"Xray-windows-64.zip":        "c7172078fca4711bcd92a4774dcd1822544579c58816197575c47533317fd8d1",
-	"Xray-windows-arm64-v8a.zip": "2d61646f79fdc6724e68a41eb235f6a7253cfac2809caa736ad065f6c10e14a2",
+	"Xray-linux-32.zip":          "225343a01db48e23c1d3091e7fa45971b0d12c20943927846a4a87da374e384d",
+	"Xray-linux-64.zip":          "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
+	"Xray-linux-arm32-v5.zip":    "b6c0ace0208f57a7dfbdd5320566ec92b84d276bdc0d911a239bbc3433e84612",
+	"Xray-linux-arm32-v6.zip":    "955be2b84854ba566b2afc6c20186967e5a0ce7b2078e0f4e9a99e3aac662f38",
+	"Xray-linux-arm32-v7a.zip":   "19c51e08a6562705fb1cb032a84fd87df21d7e27b194f035be7e754dbe3a97b3",
+	"Xray-linux-arm64-v8a.zip":   "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be",
+	"Xray-linux-riscv64.zip":     "296884b8601ee95dba31e6664c6121d80e33697382a1f564f05b028e61601a84",
+	"Xray-macos-64.zip":          "488963e676e06f5e48547f9dd38116aaca8de4234959b4272ae8f284e658dfd0",
+	"Xray-macos-arm64-v8a.zip":   "233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26",
+	"Xray-freebsd-32.zip":        "37d8b8f7d07189e3366b3059fbab89f9676f96c5c6f057b9eaf183d6ce65e579",
+	"Xray-freebsd-64.zip":        "d86d4b2c7498244b0aea8c936b59154b743401c6c0326c222ce367c229777ba6",
+	"Xray-freebsd-arm32-v7a.zip": "45670785e16044231fa1c3369644052e9dfc3938ada09f189feafcd47666f16c",
+	"Xray-freebsd-arm64-v8a.zip": "d6d06f71daf393056fa4266c0eba8eaca6ebd0f227e6e3fa126fbf5edf249c8b",
+	"Xray-windows-32.zip":        "a5b6d456688612b678d2d528626d192972c96e645ae4e1e7fbb2566421f60bce",
+	"Xray-windows-64.zip":        "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d",
+	"Xray-windows-arm64-v8a.zip": "9fdd48ff890e54ffdc37f92df9037c940fe4d4f914755b70cc644b97e9678a83",
 	// sing-box official release archives: .tar.gz everywhere, .zip on Windows.
 	// These are NOT the ForgePanel builds at the bottom of this map.
-	"sing-box-1.14.2-linux-386.tar.gz":     "041389d19756e40709516ee22fe6dcc2a9d7043439dd062ca486231bde8417cf",
-	"sing-box-1.14.2-linux-amd64.tar.gz":   "a684484d7477d1437282ee411f4d131d0340aaad60a7868841ebd5d87dd8a0c6",
-	"sing-box-1.14.2-linux-armv5.tar.gz":   "508431ad7870d4d879a01374692a54a70e141a96ac99f51a96bae84c0808ed49",
-	"sing-box-1.14.2-linux-armv6.tar.gz":   "6df28ef1a6f86aea4f8f90086500590c504e5668ca298b572e0513b97d2e7348",
-	"sing-box-1.14.2-linux-armv7.tar.gz":   "1e2700de1cca1b58d410abc0ead40b595aa26ebe4812e0475311228d3e688db4",
-	"sing-box-1.14.2-linux-arm64.tar.gz":   "b43a1fb1bda131c6653576741ce527eb2bdeab7c9308ca90ee8b972abb7e4a7f",
-	"sing-box-1.14.2-linux-riscv64.tar.gz": "7ee2d238081085a4047569b5a9f296763ede3f59742786a30a2ebc8a9f611e4f",
-	"sing-box-1.14.2-darwin-amd64.tar.gz":  "b0bfb0dc70a5fc708710b9f5ea98b9ee76d40fa4169928d25d73edc4331df2fe",
-	"sing-box-1.14.2-darwin-arm64.tar.gz":  "925c5382eca8492b0150f868a6db20b18290a38700e621724b3703fd453e032d",
-	"sing-box-1.14.2-windows-386.zip":      "745b3ae034972244396414a54a1518aaa46fa55b6b9c4690dc7a4c2b71bac69b",
-	"sing-box-1.14.2-windows-amd64.zip":    "c2d8bfff918755808781dfdeeb8581b6c91eb3a243d9a7b55483cfc0c0684d32",
-	"sing-box-1.14.2-windows-arm64.zip":    "2bb467039310452380958b821983d5bb4f78fb70a2583914e4bea8b011582b64",
+	"sing-box-1.14.8-linux-386.tar.gz":     "a57fa50ba685cfd47b887e2eb3a6ee73378f5ccae0ac2df1de74a70d34d96c2e",
+	"sing-box-1.14.8-linux-amd64.tar.gz":   "6e8f1df4be5a483351e55a2e6ab24e21b7a2c804d2d787a7899c7a969ee9f9b7",
+	"sing-box-1.14.8-linux-armv5.tar.gz":   "b7518d9267be196e72c69ad49f6303d0c6d61aeef5fbf52f83c23c90e4d2742c",
+	"sing-box-1.14.8-linux-armv6.tar.gz":   "7506e54030656d494d0bd47a8aaba3c8f896006e8e780fa668dfbf59f3014cd7",
+	"sing-box-1.14.8-linux-armv7.tar.gz":   "47b055eb522ba4d6321c42d5a0c089850e39591daf42a4f08b50ccd75ffe2342",
+	"sing-box-1.14.8-linux-arm64.tar.gz":   "26f6c5b2d0b5aa6d7397e55dfe594bdcd4cdb2a40e196bbe01c2acacd111fd70",
+	"sing-box-1.14.8-linux-riscv64.tar.gz": "38b3054b3681f1682782fe652bad68706c18f1c25a987eb86bf89c1f57114e27",
+	"sing-box-1.14.8-darwin-amd64.tar.gz":  "9b17083faf6a9641653f2ad40e21397061cff2268b2d6937b36406f37d26dad7",
+	"sing-box-1.14.8-darwin-arm64.tar.gz":  "89026ec3dc441b8d0c78f2ca80c7d01629e89b389324eec21d1273902ce564f6",
+	"sing-box-1.14.8-windows-386.zip":      "c4ef1f4679e9fd7f560da2f6fbe2df729853572808e43013ec89888b4b77e743",
+	"sing-box-1.14.8-windows-amd64.zip":    "2d92eebbfe43cba7830eabac506309a97bf7ba6b2e8ba54543dc49baf3fb84f6",
+	"sing-box-1.14.8-windows-arm64.zip":    "20dbd31f7e016162159dc2028fb23ca48ac083ad71b7b99d881283093b5b3e9a",
 	// brook ships one bare binary per platform, no archive.
-	"brook_linux_386":         "5001d16c9c8c6a4798294621567427ac28a7a56fd1e3cbc0d5cab732132086a6",
-	"brook_linux_amd64":       "1541081e05e1e0de3a55eb548e8c9b5a99bfdac360c2eb98702ec5c20c968b7e",
-	"brook_linux_arm5":        "e46aeacf717b9187f01116dfcc4634e311887c1b319f5a1a0bdddc540ee2cad5",
-	"brook_linux_arm6":        "ab87e62a0b5bf290247899c479300e4f05ebe9fb5a4fad0be0e40a6a17cea3e2",
-	"brook_linux_arm7":        "0a6917d0d67eeb9a39b9a19e51e7da9dcb66cec57adf466b5b8217bdd97212e2",
-	"brook_linux_arm64":       "8f81c73a778a244a778eb27315808dd2b41e1532f797bbf1a0e8af66c3c02793",
-	"brook_darwin_amd64":      "8cb5c7e7337c079fd5c32b881c042e8a68e7a315950f45462b800cb954038fb7",
-	"brook_darwin_arm64":      "1305c45fd5e9b490d93a5969003a575ddae782ea7e38bc456912f7209957515f",
-	"brook_freebsd_amd64":     "7ba9974006c57e1140f1b08760c8e32e71abf8d25db452c0c8516cd96554c862",
-	"brook_freebsd_arm64":     "612179e4a1cdd09e1a6c44250f97950ae790fb3d60f184747d254fe1bddf75d0",
-	"brook_windows_386.exe":   "5ca6932445967f9eb99b5cda74e9fb9cae048abfa26cb491ead27808fca2af13",
-	"brook_windows_amd64.exe": "4120e88660c0bcdfef792a4b407284509334fbec03c0ebbfff75a193c0488bc5",
-	"brook_windows_arm64.exe": "4e6e6fa9bb60017b8cc9ff980b0c480bfc88417d8f9d436e729dab46c1cb3808",
+	"brook_linux_386":         "8fad26a2286bf821ddb60239adb865f7eb97f1229d6e63ee771c64c4b87620e3",
+	"brook_linux_amd64":       "f8fbef10e740334a21d7b0c020594210d9b0c47b2bf13c3056793107e0de1344",
+	"brook_linux_arm5":        "2c83dad3e52e7dead3fb42c3b9142212fae7a92ad61a841ec5d92d5dee52d1be",
+	"brook_linux_arm6":        "80e0ee8aa756e35332aba86746bc6545b1b67397e1f43fb5f52fedd161ed4a2f",
+	"brook_linux_arm7":        "3c2bb657e28e0b3504a08c66e4b481929ab709b45d3715b5b98bc2bc5a5b6472",
+	"brook_linux_arm64":       "5c631bcae7a0fbb52e084df508561f3f38f8c5c476506737eb12d4d435e4c15e",
+	"brook_darwin_amd64":      "fa857d9f6df1a3600de24322ea196f66b8e9610057014bc2228e3e8e5a13d8bc",
+	"brook_darwin_arm64":      "899de1b5c5c70f750177b856589105690e6811c174de1996127fa34b7a8e48be",
+	"brook_freebsd_amd64":     "24986cf7acbe6f8fcb2e236252ff8d8628af64fb9aec84b0356f4374dd8c6c3f",
+	"brook_freebsd_arm64":     "7691465000e17ea8603e8f5ef0d83d97b882c023103b80bbdaee89afc54fd96c",
+	"brook_windows_386.exe":   "f45ef5b7cffb57551db9c42fae03165c67ab3994a26dc47f3b5d558e641f3e58",
+	"brook_windows_amd64.exe": "21bbf4b29c3fdcf7d751a319b278b4b6155151a5cf3eef699105d6f3b41a7e29",
+	"brook_windows_arm64.exe": "9474d1349d31558543e0a1e237df19ba2b6caa943e7e28284b7f12f4cc1c59dd",
 	// The sing-box ForgePanel builds and ships (scripts/build-singbox.sh): the
 	// same upstream version, the official tag set plus with_v2ray_api, built
 	// reproducibly. These are NOT the upstream archives above and must never
@@ -291,8 +291,8 @@ var pinnedSHA256 = map[string]string{
 	//
 	// Reproduce with:  TARGETS="amd64 arm64" scripts/build-singbox.sh
 	// and compare; two independent builds are byte-identical.
-	"sing-box-1.14.2-linux-amd64": "68b791b100c962f985d37480a005de412aea2f657604d21f3327ca5898217bda",
-	"sing-box-1.14.2-linux-arm64": "819ba16bc02583d399e135cfbc5c757e3d6666ccfd5c2d6abeb57a6f447f25d6",
+	"sing-box-1.14.8-linux-amd64": "bb1cc85f57b2de7cd1278a147743381283e0dcd5814547853fa5d71028099b85",
+	"sing-box-1.14.8-linux-arm64": "57580eeb7829ea95657a5ad917614bcea8bc111a3ed62e820ab3479104adda7e",
 }
 
 // compiledDigest reads the table above: the digests this build was shipped with.
